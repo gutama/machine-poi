@@ -233,7 +233,7 @@ domain knowledge rather than programming. Each links to its issue.
    [`neutral_arabic.txt`](../machine_poi/data/neutral_arabic.txt) await a
    native-speaker review. Skills: MSA.
 4. **Write an Arabic retrieval template** ([#28](https://github.com/gutama/machine-poi/issues/28)). The multi-resolution retrieval prompt
-   (`_mra_context` in [`steerer.py`](../machine_poi/steerer.py)) is English-only,
+   (`mra_prompt` in [`prompts/context.py`](../machine_poi/prompts/context.py)) is English-only,
    so the model answers Arabic prompts in English when retrieval is on. Skills:
    Arabic, prompt design.
 5. **Sweep doses between 0.05 and 0.1, and add a 1–2B model** ([#29](https://github.com/gutama/machine-poi/issues/29)). The committed

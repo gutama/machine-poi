@@ -38,7 +38,7 @@ versioned migration before claiming genuine curvature. Run
 
 Machine-POI should offer a `workspace` layer distribution that emphasizes intermediate layers where reusable internal representations are most likely to live. This avoids treating all layers as equally suitable intervention points.
 
-**Status:** Implemented as `select_workspace_layers()` and `layer_distribution_scale()` in `machine_poi/steerer.py`, with support in both static and dynamic steering application paths.
+**Status:** Implemented as `select_workspace_layers()` and `layer_distribution_scale()` in `machine_poi/layer_selection.py`, with support in both static and dynamic steering application paths.
 
 ### 2. Add workspace diagnostics
 

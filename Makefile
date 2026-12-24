@@ -40,10 +40,6 @@ test-parallel:
 test-injection:
 	python -m pytest tests/test_llm_wrapper.py::TestActivationHookInjection -v
 
-# Run only steering vector tests
-test-vectors:
-	python -m pytest tests/test_steering_vectors.py -v
-
 # Run only knowledge base tests
 test-kb:
 	python -m pytest tests/test_knowledge_base.py -v
