@@ -173,7 +173,9 @@ need no code.
 | `machine_poi/guardian/` | Standard-library policy gateway, contracts, review, state, recovery and audit |
 | `examples/guarded_agent/` | Mock host and JSON proposal worker |
 | `evals/rogue_agent/` | Synthetic action cases, runner and committed report |
-| `machine_poi/steerer.py`, `machine_poi/llm_wrapper.py` | Research orchestration, model loading and steering hooks |
+| `machine_poi/steerer.py`, `machine_poi/steering_config.py`, `machine_poi/layer_selection.py` | Research orchestration, steering settings and layer choice |
+| `machine_poi/llm_wrapper.py`, `machine_poi/activation_hooks.py`, `machine_poi/attention_transport.py` | Model loading and generation, steering hooks, per-head attention capture |
+| `machine_poi/prompts/` | Retrieval-context prompt templates and graph entity-extraction prompts |
 | `machine_poi/retrieval_context.py`, `machine_poi/steering_cache.py` | Quoted/bounded context and numeric steering caches |
 | `machine_poi/knowledge_base.py`, `machine_poi/hybrid_knowledge_base.py` | Vector and optional graph retrieval |
 | `machine_poi/workspace_diagnostics.py`, `machine_poi/transport_stats.py` | Activation/transport summaries and paired statistics |

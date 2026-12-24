@@ -13,6 +13,7 @@ Based on:
 import argparse
 import asyncio
 from pathlib import Path
+from typing import Optional
 
 from .knowledge_base import StaleIndexError
 from .steerer import InvalidConfigError, QuranSteerer, SteeringConfig
@@ -26,35 +27,8 @@ from .config import (
 )
 
 
-def parse_args():
-    parser = argparse.ArgumentParser(
-        prog="machine-poi",
-        description="Steer LLMs using Quran text embeddings",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Examples:
-  # Basic usage with defaults
-  python main.py
-
-  # Use specific model
-  python main.py --llm qwen3-0.6b --embedding bge-m3
-
-  # Adjust the dose (target relative perturbation per layer)
-  python main.py --preset strong --dose-ratio 0.08
-
-  # Interactive mode
-  python main.py --interactive
-
-  # Run comparison on test prompts
-  python main.py --compare
-        """,
-    )
-
-    parser.add_argument("--guidance-config", help="Validated Quran-guidance JSON configuration")
-    parser.add_argument("--guidance-mode", choices=("validate", "mock", "model"), default="validate")
-    parser.add_argument("--guidance-output", help="Write the resolved configuration and evaluation report")
-
-    # Model selection
+def _add_model_arguments(parser):
+    """Model selection and checkpoint trust."""
     parser.add_argument(
         "--llm",
         type=str,
@@ -80,7 +54,9 @@ Examples:
     parser.add_argument("--trust-remote-code", action="store_true",
                         help="Opt into reviewed remote code; requires a full --revision commit")
 
-    # Steering configuration
+
+def _add_steering_arguments(parser):
+    """Preset, dose, injection and vector recipe."""
     parser.add_argument(
         "--preset",
         type=str,
@@ -133,7 +109,9 @@ Examples:
              "(default), or the older uncentered mean",
     )
 
-    # Paths
+
+def _add_path_arguments(parser):
+    """Corpus and cache locations."""
     parser.add_argument(
         "--quran-path",
         type=str,
@@ -147,7 +125,9 @@ Examples:
         help="Directory for cached embeddings/vectors",
     )
 
-    # Hardware
+
+def _add_hardware_arguments(parser):
+    """Device and quantization."""
     parser.add_argument(
         "--device",
         type=str,
@@ -163,7 +143,9 @@ Examples:
         help="Quantization for LLM",
     )
 
-    # Generation
+
+def _add_generation_arguments(parser):
+    """Decoding settings."""
     parser.add_argument(
         "--max-tokens",
         type=int,
@@ -188,7 +170,9 @@ Examples:
         help="Decode greedily instead of sampling",
     )
 
-    # Mode
+
+def _add_mode_arguments(parser):
+    """What to run, and with which steering source."""
     parser.add_argument(
         "--interactive",
         action="store_true",
@@ -238,7 +222,9 @@ Examples:
         help="Enable Quran Persona steering (aggregates all resolutions)",
     )
 
-    # LightRAG Knowledge Graph options
+
+def _add_graph_arguments(parser):
+    """LightRAG knowledge graph."""
     parser.add_argument(
         "--graph-kb",
         action="store_true",
@@ -262,6 +248,43 @@ Examples:
         action="store_true",
         help="Build LightRAG graph index (use with --init-db)",
     )
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        prog="machine-poi",
+        description="Steer LLMs using Quran text embeddings",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  # Basic usage with defaults
+  python main.py
+
+  # Use specific model
+  python main.py --llm qwen3-0.6b --embedding bge-m3
+
+  # Adjust the dose (target relative perturbation per layer)
+  python main.py --preset strong --dose-ratio 0.08
+
+  # Interactive mode
+  python main.py --interactive
+
+  # Run comparison on test prompts
+  python main.py --compare
+        """,
+    )
+
+    parser.add_argument("--guidance-config", help="Validated Quran-guidance JSON configuration")
+    parser.add_argument("--guidance-mode", choices=("validate", "mock", "model"), default="validate")
+    parser.add_argument("--guidance-output", help="Write the resolved configuration and evaluation report")
+
+    _add_model_arguments(parser)
+    _add_steering_arguments(parser)
+    _add_path_arguments(parser)
+    _add_hardware_arguments(parser)
+    _add_generation_arguments(parser)
+    _add_mode_arguments(parser)
+    _add_graph_arguments(parser)
 
     return parser.parse_args()
 
@@ -469,42 +492,8 @@ def run_single_prompt(steerer: QuranSteerer, prompt: str, args):
     print_settings(steerer)
 
 
-def main():
-    try:
-        run(parse_args())
-    except StaleIndexError as exc:
-        raise SystemExit(f"Stale vector index: {exc}")
-
-
-def run(args):
-    if getattr(args, "guidance_config", None):
-        from .guidance_cli import run_guidance
-        result = run_guidance(args.guidance_config, args.guidance_mode, args.guidance_output)
-        print(f"{result['kind']}: {len(result['rows'])} trajectories")
-        if result["status"] == "model_unavailable":
-            raise SystemExit(1)
-        return
-    if args.llm == "custom" and not args.llm_path:
-        raise SystemExit("--llm custom requires --llm-path")
-    print_banner()
-
-    # Create configuration
-    config = get_recommended_config(
-        llm_model=args.llm if args.llm != "custom" else args.llm_path,
-        embedding_model=args.embedding,
-        intensity=args.preset,
-    )
-    if args.device:
-        config.device = args.device
-    if args.quantize:
-        config.quantization = args.quantize
-    # Validate before loading any model.
-    try:
-        steering, chunk_by = resolve_steering(args, config)
-    except InvalidConfigError as exc:
-        raise SystemExit(f"Invalid steering configuration: {exc}")
-
-    # Print configuration
+def print_configuration(args, config: ExperimentConfig, steering: SteeringConfig, chunk_by: str):
+    """Print the resolved settings before anything is loaded."""
     print("Configuration:")
     print(f"  LLM Model: {config.llm_model}")
     print(f"  Embedding Model: {config.embedding_model}")
@@ -523,56 +512,31 @@ def run(args):
         print(f"  API Model: {args.llm_api_model or 'default'}")
     print()
 
-    # Create LLM function for graph KB entity extraction
-    llm_func = None
-    if args.graph_kb:
-        from .llm_adapters import (
-            create_openai_adapter,
-            create_gemini_adapter,
-            create_ollama_adapter,
-        )
-        if args.llm_provider == "openai":
-            model = args.llm_api_model or "gpt-4o-mini"
-            llm_func = create_openai_adapter(model_name=model)
-        elif args.llm_provider == "gemini":
-            model = args.llm_api_model or "gemini-2.0-flash"
-            llm_func = create_gemini_adapter(model_name=model)
-        elif args.llm_provider == "ollama":
-            model = args.llm_api_model or "qwen2.5:7b"
-            llm_func = create_ollama_adapter(model_name=model)
 
-    # Initialize steerer
-    print("Initializing QuranSteerer...")
-    steerer = QuranSteerer(
-        llm_model=config.llm_model,
-        embedding_model=config.embedding_model,
-        quran_path=args.quran_path,
-        device=config.device,
-        llm_quantization=config.quantization,
-        use_graph_kb=args.graph_kb,
-        llm_func=llm_func,
-        llm_revision=args.revision,
-        trust_remote_code=args.trust_remote_code,
-    )
-    steerer.config = steering
+def create_graph_llm(provider: str, model_name: Optional[str] = None):
+    """LLM function for graph entity extraction, with each provider's default model."""
+    from . import llm_adapters
 
-    if args.init_db:
-        steerer.initialize_knowledge_base()
-        steerer.knowledge_base.build_index(args.quran_path, rebuild=args.rebuild)
-        if args.build_graph and args.graph_kb:
-            print("Building LightRAG graph index (this may take a while)...")
-            asyncio.run(build_graph_index(steerer, args.quran_path))
-            print("Graph index built successfully!")
-        return
+    create_adapter, default_model = {
+        "openai": (llm_adapters.create_openai_adapter, "gpt-4o-mini"),
+        "gemini": (llm_adapters.create_gemini_adapter, "gemini-2.0-flash"),
+        "ollama": (llm_adapters.create_ollama_adapter, "qwen2.5:7b"),
+    }[provider]
+    return create_adapter(model_name=model_name or default_model)
 
-    # Load models
-    print("Loading models (this may take a while)...")
-    steerer.load_models()
 
-    # Prepare steering
-    print("Preparing Quran-based steering vectors...")
-    cache_path = Path(args.cache_dir) / f"quran_{args.embedding}_{chunk_by}_{args.recipe}.npz"
+def build_indexes(steerer: QuranSteerer, args) -> None:
+    """Build the vector index and, when requested, the knowledge graph."""
+    steerer.initialize_knowledge_base()
+    steerer.knowledge_base.build_index(args.quran_path, rebuild=args.rebuild)
+    if args.build_graph and args.graph_kb:
+        print("Building LightRAG graph index (this may take a while)...")
+        asyncio.run(build_graph_index(steerer, args.quran_path))
+        print("Graph index built successfully!")
 
+
+def prepare_steering(steerer: QuranSteerer, args, chunk_by: str) -> None:
+    """Compute or load the vectors for the requested steering source."""
     if args.theme:
         steerer.prepare_thematic_steering(args.theme)
     elif args.quran_persona:
@@ -580,13 +544,14 @@ def run(args):
     else:
         steerer.prepare_quran_steering(
             chunk_by=chunk_by,
-            cache_path=cache_path,
+            cache_path=Path(args.cache_dir)
+            / f"quran_{args.embedding}_{chunk_by}_{args.recipe}.npz",
             recipe=args.recipe,
         )
 
-    print("Ready!\n")
 
-    # Run appropriate mode
+def run_mode(steerer: QuranSteerer, args) -> None:
+    """Run the requested mode, or a demo prompt when none is given."""
     if args.interactive:
         run_interactive(steerer, args)
     elif args.compare:
@@ -604,6 +569,77 @@ def run(args):
         print("  --compare       Run on all test prompts")
         print("  --prompt 'X'    Test a specific prompt")
         print("  --theme mercy   Steer toward a specific theme")
+
+
+def run_guidance_report(args) -> None:
+    """Validate or evaluate a Quran-guidance configuration."""
+    from .guidance_cli import run_guidance
+
+    result = run_guidance(args.guidance_config, args.guidance_mode, args.guidance_output)
+    print(f"{result['kind']}: {len(result['rows'])} trajectories")
+    if result["status"] == "model_unavailable":
+        raise SystemExit(1)
+
+
+def run(args):
+    if getattr(args, "guidance_config", None):
+        run_guidance_report(args)
+        return
+    if args.llm == "custom" and not args.llm_path:
+        raise SystemExit("--llm custom requires --llm-path")
+    print_banner()
+
+    config = get_recommended_config(
+        llm_model=args.llm if args.llm != "custom" else args.llm_path,
+        embedding_model=args.embedding,
+        intensity=args.preset,
+    )
+    if args.device:
+        config.device = args.device
+    if args.quantize:
+        config.quantization = args.quantize
+    # Validate before loading any model.
+    try:
+        steering, chunk_by = resolve_steering(args, config)
+    except InvalidConfigError as exc:
+        raise SystemExit(f"Invalid steering configuration: {exc}")
+    print_configuration(args, config, steering, chunk_by)
+
+    llm_func = None
+    if args.graph_kb:
+        llm_func = create_graph_llm(args.llm_provider, args.llm_api_model)
+
+    print("Initializing QuranSteerer...")
+    steerer = QuranSteerer(
+        llm_model=config.llm_model,
+        embedding_model=config.embedding_model,
+        quran_path=args.quran_path,
+        device=config.device,
+        llm_quantization=config.quantization,
+        use_graph_kb=args.graph_kb,
+        llm_func=llm_func,
+        llm_revision=args.revision,
+        trust_remote_code=args.trust_remote_code,
+    )
+    steerer.config = steering
+
+    if args.init_db:
+        build_indexes(steerer, args)
+        return
+
+    print("Loading models (this may take a while)...")
+    steerer.load_models()
+    print("Preparing Quran-based steering vectors...")
+    prepare_steering(steerer, args, chunk_by)
+    print("Ready!\n")
+    run_mode(steerer, args)
+
+
+def main():
+    try:
+        run(parse_args())
+    except StaleIndexError as exc:
+        raise SystemExit(f"Stale vector index: {exc}")
 
 
 if __name__ == "__main__":

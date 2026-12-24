@@ -15,6 +15,18 @@ if TYPE_CHECKING:
 logger = logging.getLogger("machine_poi.llm_adapters")
 
 
+def chat_messages(
+    prompt: str,
+    system_prompt: Optional[str] = None,
+    history_messages: Optional[List[Dict]] = None,
+) -> List[Dict]:
+    """Chat-format messages: system prompt, history, then the user prompt."""
+    messages = [{"role": "system", "content": system_prompt}] if system_prompt else []
+    messages.extend(history_messages or [])
+    messages.append({"role": "user", "content": prompt})
+    return messages
+
+
 def create_ollama_adapter(
     model_name: str = "qwen2.5:7b",
     host: str = "http://localhost:11434",
@@ -40,15 +52,7 @@ def create_ollama_adapter(
         **kwargs,
     ) -> str:
         """Async Ollama completion for LightRAG."""
-        messages = []
-
-        if system_prompt:
-            messages.append({"role": "system", "content": system_prompt})
-
-        if history_messages:
-            messages.extend(history_messages)
-
-        messages.append({"role": "user", "content": prompt})
+        messages = chat_messages(prompt, system_prompt, history_messages)
 
         async with httpx.AsyncClient(timeout=timeout) as client:
             response = await client.post(
@@ -100,15 +104,7 @@ def create_openai_adapter(
         **kwargs,
     ) -> str:
         """Async OpenAI completion for LightRAG."""
-        messages = []
-
-        if system_prompt:
-            messages.append({"role": "system", "content": system_prompt})
-
-        if history_messages:
-            messages.extend(history_messages)
-
-        messages.append({"role": "user", "content": prompt})
+        messages = chat_messages(prompt, system_prompt, history_messages)
 
         response = await client.chat.completions.create(
             model=model_name,

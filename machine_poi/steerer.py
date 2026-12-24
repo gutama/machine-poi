@@ -16,7 +16,7 @@ import torch
 import numpy as np
 from pathlib import Path
 from typing import Optional, Dict, List, Union, Tuple, Literal, Any
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 
 from .controls import (
     calibration_texts,
@@ -25,9 +25,22 @@ from .controls import (
     unique_texts,
 )
 from .quran_embeddings import QuranEmbeddings, QuranFileError, resolve_corpus_path
+from .device import resolve_device
+from .layer_selection import (
+    layer_distribution_scale,
+    select_target_layers,
+    select_workspace_layers,
+)
 from .llm_wrapper import SteeredLLM
+from .prompts.context import graph_prompt, mra_prompt
 from .steering_cache import CacheMismatchError, load_vectors, save_vectors
-from .retrieval_context import quote_retrieval
+from .steering_config import (
+    InvalidConfigError,
+    InvalidLayerError,
+    ModelNotLoadedError,
+    SteeringConfig,
+    SteeringError,
+)
 from .knowledge_base import QuranKnowledgeBase
 from .hybrid_knowledge_base import HybridQuranKnowledgeBase
 from .graph_bridge import GraphBridgeGenerator
@@ -48,136 +61,22 @@ from .config import (
 # Setup module logger
 logger = logging.getLogger("machine_poi.steerer")
 
-
-class SteeringError(Exception):
-    """Base exception for steering-related errors."""
-    pass
-
-
-class ModelNotLoadedError(SteeringError):
-    """Raised when models are not loaded but required."""
-    pass
-
-
-class InvalidLayerError(SteeringError):
-    """Raised when an invalid layer index is specified."""
-    pass
-
-
-class InvalidConfigError(SteeringError):
-    """Raised when configuration is invalid."""
-    pass
-
-
-@dataclass
-class SteeringConfig:
-    """Configuration for steering behavior."""
-
-    # Dose as a target relative perturbation: at each steered layer the update
-    # norm is this fraction of the layer's median token norm, measured on a
-    # calibration set (QuranSteerer.calibrate_dose), times the layer
-    # distribution scale. Negative values steer away. Add mode only. Set it to
-    # None to use the raw coefficient below instead.
-    dose_ratio: Optional[float] = 0.05
-
-    # Raw coefficient, used only when dose_ratio is None. Its effect depends on
-    # the model's activation scale, so it does not transfer between models.
-    coefficient: float = 0.5
-
-    # Which layers to steer (None = auto-select middle layers)
-    target_layers: Optional[List[int]] = None
-
-    # Injection mode: "add", "blend", "replace", "clamp"
-    injection_mode: str = "add"  # Use "clamp" for higher coefficients
-
-    # How to distribute steering across layers
-    layer_distribution: Literal["uniform", "bell", "focused", "workspace"] = "bell"
-
-    # For "focused" distribution, which relative layer (0-1)
-    focus_layer: float = 0.5
-
-    def validate(self) -> None:
-        """Validate configuration values."""
-        if self.dose_ratio is not None:
-            if not math.isfinite(self.dose_ratio) or abs(self.dose_ratio) > 1:
-                raise InvalidConfigError(
-                    f"Dose ratio must be finite and in [-1, 1], got {self.dose_ratio}"
-                )
-            if self.injection_mode != "add":
-                raise InvalidConfigError(
-                    "Dose ratios apply to add mode; set dose_ratio=None and use "
-                    f"coefficient for {self.injection_mode!r} mode"
-                )
-
-        if not 0.0 <= self.coefficient <= 2.0:
-            raise InvalidConfigError(f"Coefficient must be between 0.0 and 2.0, got {self.coefficient}")
-        
-        if self.injection_mode == "blend" and self.coefficient > 1:
-            raise InvalidConfigError("Blend coefficient must be in [0, 1]")
-
-        if self.injection_mode not in ("add", "blend", "replace", "clamp"):
-            raise InvalidConfigError(f"Invalid injection mode: {self.injection_mode}")
-        
-        if self.layer_distribution not in ("uniform", "bell", "focused", "workspace"):
-            raise InvalidConfigError(f"Invalid layer distribution: {self.layer_distribution}")
-        
-        if not 0.0 <= self.focus_layer <= 1.0:
-            raise InvalidConfigError(f"Focus layer must be between 0.0 and 1.0, got {self.focus_layer}")
-
-
-def cited(item: Dict[str, Any]) -> str:
-    """Format a retrieved item as a bullet with its surah:ayah reference."""
-    ref = item.get("ref")
-    return f"- [{ref}] {item['content']}" if ref else f"- {item['content']}"
-
-
-def select_workspace_layers(num_layers: int) -> List[int]:
-    """
-    Select likely workspace-like intervention layers.
-
-    Workspace-inspired steering emphasizes intermediate layers where model-native
-    representations are expected to be more reusable for downstream computation,
-    while avoiding very early parsing layers and late token-output layers.
-    """
-    if num_layers <= 0:
-        return []
-    start = int(np.floor(num_layers * 0.40))
-    end = int(np.ceil(num_layers * 0.70))
-    return list(range(max(0, start), min(num_layers, max(start + 1, end))))
-
-
-def select_target_layers(
-    num_layers: int,
-    distribution: str,
-    focus_layer: float = 0.5,
-) -> List[int]:
-    """Select default target layers for a steering distribution."""
-    if num_layers <= 0:
-        return []
-    if distribution == "focused":
-        center = int(round(focus_layer * (num_layers - 1)))
-        return list(range(max(0, center - 2), min(num_layers, center + 3)))
-    if distribution == "bell":
-        start = num_layers // 3
-        end = 2 * num_layers // 3
-        return list(range(start, max(start + 1, end)))
-    if distribution == "workspace":
-        return select_workspace_layers(num_layers)
-    return list(range(num_layers))
-
-
-def layer_distribution_scale(layer_idx: int, num_layers: int, distribution: str) -> float:
-    """Return the layer-specific steering scale for a distribution mode."""
-    if num_layers <= 0:
-        return 1.0
-    if distribution == "bell":
-        center = num_layers / 2
-        return float(np.exp(-0.5 * ((layer_idx - center) / (num_layers / 4)) ** 2))
-    if distribution == "workspace":
-        center = num_layers * 0.55
-        width = max(num_layers * 0.15, 1.0)
-        return float(np.exp(-0.5 * ((layer_idx - center) / width) ** 2))
-    return 1.0
+# Settings, errors, layer selection and themes moved to focused modules; they
+# stay importable from here for existing callers.
+__all__ = [
+    "ContrastiveQuranSteerer",
+    "DOMAIN_BRIDGE_MAP",
+    "InvalidConfigError",
+    "InvalidLayerError",
+    "ModelNotLoadedError",
+    "QURANIC_THEMES",
+    "QuranSteerer",
+    "SteeringConfig",
+    "SteeringError",
+    "layer_distribution_scale",
+    "select_target_layers",
+    "select_workspace_layers",
+]
 
 
 def serialized(method):
@@ -244,16 +143,7 @@ class QuranSteerer:
         except QuranFileError as exc:
             raise FileNotFoundError(str(exc)) from exc
 
-        if device is None:
-            if torch.cuda.is_available():
-                self.device = "cuda"
-            elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-                self.device = "mps"
-            else:
-                self.device = "cpu"
-        else:
-            self.device = device
-
+        self.device = resolve_device(device)
         self.llm_quantization = llm_quantization
 
         # Graph-based knowledge base settings
@@ -465,14 +355,7 @@ class QuranSteerer:
             bridges.extend(DOMAIN_BRIDGE_MAP[keyword][:2])
 
         # Remove duplicates while preserving order
-        seen: set = set()
-        unique_bridges: List[str] = []
-        for b in bridges:
-            if b not in seen:
-                seen.add(b)
-                unique_bridges.append(b)
-
-        bridge_queries = unique_bridges[:max_bridges]
+        bridge_queries = list(dict.fromkeys(bridges))[:max_bridges]
 
         # Tier 2: Graph-based traversal (NEW)
         if not bridge_queries and use_graph and self.graph_bridge_generator:
@@ -552,34 +435,7 @@ class QuranSteerer:
                 if dynamic_vectors:
                     self.apply_dynamic_steering(dynamic_vectors)
 
-            # Build enhanced prompt with graph context
-            context_parts = []
-
-            # Graph answer provides high-level reasoning
-            if result.graph_answer:
-                context_parts.append(f"**Graph Analysis**:\n{result.graph_answer}")
-
-            # Vector results provide specific verses
-            if result.vector_results:
-                verses = result.vector_results.get('verse', [])
-                if verses:
-                    verses_txt = "\n".join(cited(r) for r in verses[:3])
-                    context_parts.append(f"**Relevant Verses**:\n{verses_txt}")
-
-            # Bridges show the conceptual mapping
-            if result.bridges:
-                context_parts.append(f"**Thematic Bridges**: {', '.join(result.bridges)}")
-
-            # Construct final prompt
-            context = quote_retrieval("\n\n".join(context_parts), "hybrid_knowledge_base")
-
-            final_prompt = (
-                f"### Quranic Knowledge Context\n"
-                f"{context}\n\n"
-                f"### Task\n{prompt}\n\n"
-                f"### Response\n"
-            )
-
+            final_prompt = graph_prompt(prompt, result)
             output = self.llm.generate(
                 prompt=final_prompt,
                 max_new_tokens=max_new_tokens,
@@ -672,37 +528,39 @@ class QuranSteerer:
         # Clear existing steering
         self.llm.clear_steering()
 
-        # Determine target layers
-        target_layers = self.config.target_layers
-        if target_layers is None:
-            target_layers = select_target_layers(
-                self.llm.num_layers,
-                self.config.layer_distribution,
-                self.config.focus_layer,
-            )
-
-        for layer_idx in target_layers:
+        blended_vectors = {}
+        for layer_idx in self._target_layers():
             if layer_idx not in dynamic_vectors:
                 continue
-
-            dynamic_vec = dynamic_vectors[layer_idx]
-
+            vector = dynamic_vectors[layer_idx]
             # Blend with global steering if available
             if self.steering_vectors and layer_idx in self.steering_vectors:
                 global_vec = self.steering_vectors[layer_idx]
-                blended_vec = (blend_ratio * dynamic_vec) + ((1 - blend_ratio) * global_vec)
-            else:
-                blended_vec = dynamic_vec
+                vector = (blend_ratio * vector) + ((1 - blend_ratio) * global_vec)
+            blended_vectors[layer_idx] = vector
+        self._install_hooks(blended_vectors)
 
-            scaled_vector = blended_vec
-            effective_coefficient = self._layer_coefficient(layer_idx, blended_vec)
+    def _target_layers(self) -> List[int]:
+        """Configured layers, or those the layer distribution selects."""
+        if self.config.target_layers is not None:
+            return self.config.target_layers
+        return select_target_layers(
+            self.llm.num_layers,
+            self.config.layer_distribution,
+            self.config.focus_layer,
+        )
+
+    def _install_hooks(self, vectors: Dict[int, torch.Tensor]) -> None:
+        """Register one steering hook per layer at the configured dose and mode."""
+        for layer_idx, vector in vectors.items():
+            coefficient = self._layer_coefficient(layer_idx, vector)
             if self.config.injection_mode == "replace":
-                scaled_vector = blended_vec * effective_coefficient
-
+                # Replace mode ignores the hook coefficient, so scale the vector.
+                vector = vector * coefficient
             self.llm.register_steering_hook(
                 layer_idx=layer_idx,
-                steering_vector=scaled_vector,
-                coefficient=effective_coefficient,
+                steering_vector=vector,
+                coefficient=coefficient,
                 injection_mode=self.config.injection_mode,
             )
 
@@ -743,11 +601,28 @@ class QuranSteerer:
         pooled = self._pooled_activations(texts)
         return {layer_idx: stacked.mean(dim=0) for layer_idx, stacked in pooled.items()}
 
-    def _direction(self, mean, control, layer_idx):
-        """Unit steering direction: the mean, minus the control mean if centering."""
-        if control is not None:
-            mean = mean - control[layer_idx]
-        return self._unit(mean)
+    def _directions(
+        self,
+        pooled: Dict[int, torch.Tensor],
+        control: Optional[Dict[int, torch.Tensor]],
+    ) -> Dict[int, torch.Tensor]:
+        """Unit direction per layer: the mean, minus the control mean if centering."""
+        directions = {}
+        for layer_idx, stacked in pooled.items():
+            mean = stacked.mean(dim=0)
+            if control is not None:
+                mean = mean - control[layer_idx]
+            directions[layer_idx] = self._unit(mean)
+        return directions
+
+    @staticmethod
+    def _sample_texts(texts: List[str], sample_size: int, seed: int) -> List[str]:
+        """Seeded sample without replacement, or every text if there are few."""
+        if len(texts) <= sample_size:
+            return list(texts)
+        logger.info(f"Sampling {sample_size} verses/chunks from {len(texts)} total...")
+        rng = np.random.RandomState(seed)
+        return list(rng.choice(texts, size=sample_size, replace=False))
 
     def _use_cached_vectors(self, cache_path, metadata) -> bool:
         """Apply matching cached vectors; log why a cache is not used."""
@@ -844,21 +719,12 @@ class QuranSteerer:
         # Load text
         texts = self.embedder.load_quran_text(self.quran_path, chunk_by=chunk_by)
         
-        # Sample texts if too many
-        if len(texts) > sample_size:
-            logger.info(f"Sampling {sample_size} verses/chunks from {len(texts)} total...")
-            rng = np.random.RandomState(seed)
-            selected_texts = rng.choice(texts, size=sample_size, replace=False)
-        else:
-            selected_texts = texts
+        selected_texts = self._sample_texts(texts, sample_size, seed)
 
         logger.info("Computing mean activations from Quran text...")
-        pooled = self._pooled_activations(list(selected_texts))
+        pooled = self._pooled_activations(selected_texts)
         control_means = self._neutral_control_means(control) if centering else None
-        self.steering_vectors = {
-            layer_idx: self._direction(stacked.mean(dim=0), control_means, layer_idx)
-            for layer_idx, stacked in pooled.items()
-        }
+        self.steering_vectors = self._directions(pooled, control_means)
 
         if cache_path:
             self._save_vectors(cache_path, metadata)
@@ -1019,17 +885,11 @@ class QuranSteerer:
             
             texts = self.embedder.load_quran_text(self.quran_path, chunk_by=resolution)
             
-            # Sample if needed
-            if len(texts) > sample_size:
-                rng = np.random.RandomState(STEERING_DEFAULTS.random_seed)
-                texts = list(rng.choice(texts, size=sample_size, replace=False))
-            
-            pooled = self._pooled_activations(texts)
-            resolution_activations[resolution] = {
-                layer_idx: self._direction(stacked.mean(dim=0), control, layer_idx)
-                for layer_idx, stacked in pooled.items()
-            }
-            
+            texts = self._sample_texts(texts, sample_size, STEERING_DEFAULTS.random_seed)
+            resolution_activations[resolution] = self._directions(
+                self._pooled_activations(texts), control
+            )
+
             # Cleanup between resolutions
             self._cleanup_memory()
         
@@ -1071,34 +931,15 @@ class QuranSteerer:
         self.config.validate()
         self._validate_vectors(self.steering_vectors)
 
-        target_layers = self.config.target_layers
-        if target_layers is None:
-            target_layers = select_target_layers(
-                self.llm.num_layers,
-                self.config.layer_distribution,
-                self.config.focus_layer,
-            )
-
+        target_layers = self._target_layers()
         self._validate_layer_indices(target_layers)
         self._ensure_dose_calibration()
         self.llm.clear_steering()
-
-        for layer_idx in target_layers:
-            if layer_idx not in self.steering_vectors:
-                continue
-
-            vector = self.steering_vectors[layer_idx]
-            scaled_vector = vector
-            effective_coefficient = self._layer_coefficient(layer_idx, vector)
-            if self.config.injection_mode == "replace":
-                scaled_vector = vector * effective_coefficient
-
-            self.llm.register_steering_hook(
-                layer_idx=layer_idx,
-                steering_vector=scaled_vector,
-                coefficient=effective_coefficient,
-                injection_mode=self.config.injection_mode,
-            )
+        self._install_hooks({
+            layer_idx: self.steering_vectors[layer_idx]
+            for layer_idx in target_layers
+            if layer_idx in self.steering_vectors
+        })
 
     @serialized
     def set_steering_strength(self, coefficient: float) -> None:
@@ -1207,32 +1048,7 @@ class QuranSteerer:
             )
 
         # 3. Construct MRA Prompt
-        verses_txt = "\n".join(cited(r) for r in results['verse'])
-        passages_txt = "\n".join(cited(r) for r in results['passage'])
-        surahs_txt = "\n".join(cited(r) for r in results['surah'])
-
-        verses_txt = quote_retrieval(verses_txt, "quran_db:verse")
-        passages_txt = quote_retrieval(passages_txt, "quran_db:passage")
-        surahs_txt = quote_retrieval(surahs_txt, "quran_db:surah")
-        bridges_section = ""
-        if bridge_queries:
-            bridges_section = f"**Domain Bridges**: {', '.join(bridge_queries)}\n\n"
-
-        final_prompt = (
-            f"### Quranic Multi-Resolution Context\n"
-            f"{bridges_section}"
-            f"**Micro (Verses):**\n{verses_txt}\n\n"
-            f"**Meso (Passages):**\n{passages_txt}\n\n"
-            f"**Macro (Surahs):**\n{surahs_txt}\n\n"
-            f"### Task\n{prompt}\n\n"
-            f"### Instruction\n"
-            f"Perform a Multi-Resolution Analysis (MRA) and Multidomain Analogy:\n"
-            f"1. **Micro Analysis**: How do the specific verses relate?\n"
-            f"2. **Theme Analysis**: How do the broader passage themes apply?\n"
-            f"3. **Multidomain Analogy**: Draw an analogy between these Quranic principles and the user's specific domain context.\n"
-            f"4. **Synthesis**: Provide a clear answer based on this deep thinking.\n\n"
-            f"### Response\n"
-        )
+        final_prompt = mra_prompt(prompt, results, bridge_queries)
         logger.info("MRA Context Injected")
         return final_prompt, results
 

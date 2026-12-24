@@ -7,13 +7,12 @@ during inference without modifying model weights.
 
 import importlib.util
 import logging
-import math
 import re
 import threading
 from functools import wraps
 import torch
 import torch.nn as nn
-from typing import Optional, Dict, List, Union, Tuple, Any
+from typing import Optional, Dict, List, Tuple, Any
 from transformers import (
     AutoModelForCausalLM,
     AutoTokenizer,
@@ -23,13 +22,14 @@ from transformers import (
 )
 from contextlib import contextmanager
 
+from .activation_hooks import ActivationHook, forward_hooks
+from .attention_transport import attention_transport_diagnostics, kv_share_source_map
 from .config import LLM_MODELS
-from .workspace_diagnostics import SteeringStats
+from .device import resolve_device
 
 
 # Setup module logger
 logger = logging.getLogger("machine_poi.llm_wrapper")
-
 
 
 # Every supported architecture exposes decoder layers at model.layers.N with
@@ -62,38 +62,6 @@ def get_model_config(model_name: str) -> Dict[str, Any]:
     return dict(DECODER_LAYOUT)
 
 
-def kv_share_source_map(
-    layer_types: List[str], num_layers: int, num_kv_shared_layers: int
-) -> Dict[int, int]:
-    """
-    Map each KV-shared layer index to the layer whose key/value states it
-    reuses.
-
-    Architectures with cross-layer KV sharing (Gemma 4 / Gemma 3n) compute
-    no k/v projections in their last num_kv_shared_layers layers; each such
-    layer attends over the KV states produced by the LAST non-shared layer
-    of the same attention type (mirrors store_full_length_kv in the
-    transformers Gemma 4 implementation).
-
-    Returns an empty dict when the model has no shared layers.
-    """
-    first_shared = num_layers - num_kv_shared_layers
-    if num_kv_shared_layers <= 0 or first_shared <= 0:
-        return {}
-    # Configs are untrusted: bound the scan to the layer types actually
-    # provided, and precompute each type's last non-shared occurrence.
-    last_seen = {
-        layer_type: idx
-        for idx, layer_type in enumerate(layer_types[:first_shared])
-    }
-    return {
-        layer_idx: last_seen[layer_types[layer_idx]]
-        for layer_idx in range(first_shared, min(num_layers, len(layer_types)))
-        if layer_types[layer_idx] in last_seen
-    }
-
-
-
 def bitsandbytes_available() -> bool:
     return importlib.util.find_spec("bitsandbytes") is not None
 
@@ -105,134 +73,6 @@ def synchronized(method):
         with self._steering_lock:
             return method(self, *args, **kwargs)
     return wrapped
-
-
-class ActivationHook:
-    """Hook that steers a layer's output and keeps running statistics.
-
-    ``stats`` accumulates per-token steering statistics while the hook is
-    enabled. ``capture=True`` additionally keeps a copy of the latest
-    hidden states in ``captured_activation`` (off by default: it clones the
-    full tensor on every forward pass).
-    """
-
-    def __init__(
-        self,
-        layer_idx: int,
-        steering_vector: Optional[torch.Tensor] = None,
-        coefficient: float = 1.0,
-        injection_mode: str = "add",  # "add", "replace", "blend", "clamp"
-        capture: bool = False,
-        rotor_artifact=None,
-        rotor_max_angle: float = 0.0,
-    ):
-        if injection_mode not in {"add", "blend", "replace", "clamp", "rotor"}:
-            raise ValueError("Unknown injection mode")
-        if not math.isfinite(coefficient):
-            raise ValueError("Steering coefficient must be finite")
-        if injection_mode == "blend" and not 0 <= coefficient <= 1:
-            raise ValueError("Blend coefficient must be in [0, 1]")
-        if steering_vector is not None:
-            if steering_vector.ndim != 1 or not torch.isfinite(steering_vector).all():
-                raise ValueError("Steering vector must be a finite 1D tensor")
-        self.rotor_artifact = None
-        self.rotor_max_angle = rotor_max_angle
-        if injection_mode == "rotor":
-            from .rotor import RotorArtifact, RotorStats
-            if not isinstance(rotor_artifact, RotorArtifact):
-                raise ValueError("Rotor hook requires a validated frozen artifact")
-            if steering_vector is not None or coefficient != 1.0:
-                raise ValueError("Rotor angles are separate from additive vectors/coefficients")
-            if not math.isfinite(rotor_max_angle) or not 0 <= rotor_max_angle <= math.pi:
-                raise ValueError("Invalid rotor angle")
-            self.rotor_artifact = rotor_artifact.copy()
-            self.rotor_stats = RotorStats()
-        self.layer_idx = layer_idx
-        self.steering_vector = steering_vector
-        self.coefficient = coefficient
-        self.injection_mode = injection_mode
-        self.capture = capture
-        self.captured_activation = None
-        self.stats = SteeringStats()
-        self.enabled = True
-
-    def __call__(
-        self,
-        module: nn.Module,
-        input: Tuple[torch.Tensor, ...],
-        output: Union[torch.Tensor, Tuple],
-    ) -> Union[torch.Tensor, Tuple]:
-        """Forward hook that captures and modifies activations."""
-        # Handle tuple outputs (common in HuggingFace models)
-        if isinstance(output, tuple):
-            hidden_states = output[0]
-            rest = output[1:]
-        else:
-            hidden_states = output
-            rest = None
-
-        if self.capture:
-            self.captured_activation = hidden_states.detach().clone()
-
-        if self.enabled and self.rotor_artifact is not None:
-            from .rotor import rotate_hidden
-            modified, diagnostics = rotate_hidden(hidden_states, self.rotor_artifact, self.rotor_max_angle)
-            self.rotor_stats.update(diagnostics)
-            return (modified,) + rest if rest is not None else modified
-        if not self.enabled or self.steering_vector is None:
-            return output
-
-        if hidden_states.shape[-1] != self.steering_vector.shape[0]:
-            raise ValueError("Steering vector does not match hidden dimension")
-        # Ensure steering vector is on same device and dtype
-        steering = self.steering_vector.to(hidden_states.device, hidden_states.dtype)
-
-        # Apply steering based on mode
-        if self.injection_mode == "add":
-            # Add steering vector to all token positions
-            # hidden_states shape: [batch, seq_len, hidden_dim]
-            modified = hidden_states + steering * self.coefficient
-        elif self.injection_mode == "replace":
-            # Replace activation with steering vector
-            modified = steering.unsqueeze(0).unsqueeze(0).expand_as(hidden_states)
-        elif self.injection_mode == "blend":
-            # Blend original and steering
-            alpha = self.coefficient
-            modified = (1 - alpha) * hidden_states + alpha * steering.unsqueeze(0).unsqueeze(0).expand_as(hidden_states)
-        elif self.injection_mode == "clamp":
-            # Clamp the activation along the steering direction.
-            #
-            # Intuition: remove the current projection on the direction, then add back a controlled amount.
-            # This can be more stable than naive addition when steering is strong.
-            v = steering
-            v = v / (v.norm() + 1e-8)
-            # projection of each token hidden state onto v: shape [batch, seq_len]
-            proj_coeff = torch.einsum("bsh,h->bs", hidden_states, v)
-            proj = proj_coeff.unsqueeze(-1) * v
-            modified = hidden_states - proj + (self.coefficient * v)
-        else:
-            modified = hidden_states
-
-        self.stats.update(hidden_states, self.steering_vector, self.coefficient,
-                          self.injection_mode, modified=modified)
-        # Return in same format as input
-        if rest is not None:
-            return (modified,) + rest
-        return modified
-
-    def set_steering_vector(self, vector: torch.Tensor, coefficient: float = 1.0):
-        """Update the steering vector."""
-        validated = ActivationHook(self.layer_idx, vector, coefficient, self.injection_mode)
-        self.steering_vector = validated.steering_vector
-        self.coefficient = validated.coefficient
-
-    def disable(self):
-        """Disable steering (passthrough)."""
-        self.enabled = False
-
-    def enable(self):
-        """Enable steering."""
-        self.enabled = True
 
 
 class SteeredLLM:
@@ -283,15 +123,7 @@ class SteeredLLM:
         self.load_in_4bit = load_in_4bit
         self.reasoning_config = self.REASONING_CONFIGS.get(model_name, None)
 
-        if device is None:
-            if torch.cuda.is_available():
-                self.device = "cuda"
-            elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-                self.device = "mps"
-            else:
-                self.device = "cpu"
-        else:
-            self.device = device
+        self.device = resolve_device(device)
 
         self.torch_dtype = torch_dtype or (
             torch.float16 if self.device != "cpu" else torch.float32
@@ -632,117 +464,9 @@ class SteeredLLM:
             of the layer whose KV states they actually attend over; layers
             with no usable ``q_proj``/``v_proj`` at all are skipped.
         """
-        from .workspace_diagnostics import summarize_attention_transport_heads
-
         if self.model is None:
             self.load_model()
-
-        layer_indices = list(layers) if layers is not None else list(range(self.num_layers))
-
-        captured_q: Dict[int, torch.Tensor] = {}
-        captured_v: Dict[int, torch.Tensor] = {}
-        handles = []
-
-        def _capture(store: Dict[int, torch.Tensor], layer_idx: int):
-            def hook(module: nn.Module, inputs: Tuple, output: torch.Tensor):
-                store[layer_idx] = output.detach()
-            return hook
-
-        def _attn_module(layer_idx: int):
-            layer = self._get_layer_module(layer_idx)
-            return getattr(layer, "self_attn", None) or getattr(layer, "attention", None)
-
-        share_sources = self._kv_share_sources()
-        hooked_layers = []
-        v_source: Dict[int, int] = {}   # measured layer -> layer whose v_proj it uses
-        v_hooked: Dict[int, bool] = {}  # v_proj hooks already registered, by source layer
-        try:
-            for layer_idx in layer_indices:
-                attn = _attn_module(layer_idx)
-                q_proj = getattr(attn, "q_proj", None)
-                v_proj = getattr(attn, "v_proj", None)
-                source_idx = layer_idx
-                if v_proj is None:
-                    # Cross-layer KV sharing: use the value projections of the
-                    # layer whose KV states this layer attends over.
-                    source_idx = share_sources.get(layer_idx)
-                    v_proj = getattr(_attn_module(source_idx), "v_proj", None) \
-                        if source_idx is not None else None
-                if q_proj is None or v_proj is None:
-                    logger.warning(
-                        f"Layer {layer_idx}: could not resolve q_proj/v_proj, "
-                        "either directly or through a KV-share source layer; "
-                        "skipping transport diagnostics for this layer"
-                    )
-                    continue
-                handles.append(q_proj.register_forward_hook(_capture(captured_q, layer_idx)))
-                if source_idx not in v_hooked:
-                    handles.append(v_proj.register_forward_hook(_capture(captured_v, source_idx)))
-                    v_hooked[source_idx] = True
-                v_source[layer_idx] = source_idx
-                hooked_layers.append(layer_idx)
-
-            if not hooked_layers:
-                return {}
-
-            inputs = self.tokenizer(prompt, return_tensors="pt").to(self.model.device)
-            with torch.no_grad():
-                outputs = self.model(**inputs, output_attentions=True)
-        finally:
-            for handle in handles:
-                handle.remove()
-
-        if outputs.attentions is None:
-            logger.warning(
-                "Model returned no attention weights (attention implementation "
-                "may not support output_attentions); try loading with "
-                "attn_implementation='eager'"
-            )
-            return {}
-
-        num_heads = self._text_config_attr("num_attention_heads")
-        diagnostics: Dict[int, Dict[int, Any]] = {}
-        for layer_idx in hooked_layers:
-            attn_weights = outputs.attentions[layer_idx][0].float().cpu()  # [heads, seq, seq]
-            seq_len = attn_weights.shape[-1]
-            q = captured_q[layer_idx][0].float().cpu()  # [seq, num_heads * head_dim]
-            v = captured_v[v_source[layer_idx]][0].float().cpu()  # [seq, num_kv_heads * head_dim]
-
-            if q.shape[-1] % num_heads != 0:
-                logger.warning(
-                    f"Layer {layer_idx}: q_proj dim {q.shape[-1]} not divisible by "
-                    f"num_attention_heads {num_heads}; skipping transport diagnostics"
-                )
-                continue
-            head_dim = q.shape[-1] // num_heads
-            if v.shape[-1] % head_dim != 0:
-                logger.warning(
-                    f"Layer {layer_idx}: v_proj dim {v.shape[-1]} not divisible by "
-                    f"head_dim {head_dim}; skipping transport diagnostics"
-                )
-                continue
-            num_kv_heads = v.shape[-1] // head_dim
-            q_heads = q.view(seq_len, num_heads, head_dim).transpose(0, 1)
-            v_heads = v.view(seq_len, num_kv_heads, head_dim).transpose(0, 1)
-            if num_kv_heads != num_heads:
-                if num_kv_heads == 0 or num_heads % num_kv_heads != 0:
-                    logger.warning(
-                        f"Layer {layer_idx}: num_attention_heads {num_heads} not a "
-                        f"multiple of num_key_value_heads {num_kv_heads}; skipping "
-                        "transport diagnostics"
-                    )
-                    continue
-                # Grouped-query attention: each KV head serves several query heads
-                v_heads = v_heads.repeat_interleave(num_heads // num_kv_heads, dim=0)
-
-            diagnostics[layer_idx] = summarize_attention_transport_heads(
-                attn_weights,
-                q_heads,
-                v_heads,
-                eta=eta,
-                max_loop_positions=max_loop_positions,
-            )
-        return diagnostics
+        return attention_transport_diagnostics(self, prompt, layers, eta, max_loop_positions)
 
     def format_prompt(
         self,
@@ -1022,15 +746,12 @@ class SteeredLLM:
                 reduced[layer_idx].append(reduce(hidden, mask).float().cpu())
             return hook
 
-        handles = []
+        hooks = [(self._get_layer_module(index), make_hook(index)) for index in layers]
         padding_side = getattr(self.tokenizer, "padding_side", None)
         try:
-            for layer_idx in layers:
-                layer = self._get_layer_module(layer_idx)
-                handles.append(layer.register_forward_hook(make_hook(layer_idx)))
             if padding_side is not None:
                 self.tokenizer.padding_side = "right"
-            with self.steering_disabled(), torch.no_grad():
+            with forward_hooks(hooks), self.steering_disabled(), torch.no_grad():
                 for start in range(0, len(texts), batch_size):
                     batch = [texts[index] for index in order[start:start + batch_size]]
                     encoded = self.tokenizer(
@@ -1048,8 +769,6 @@ class SteeredLLM:
                         attention_mask=encoded["attention_mask"].to(self.model.device),
                     )
         finally:
-            for handle in handles:
-                handle.remove()
             if padding_side is not None:
                 self.tokenizer.padding_side = padding_side
         return reduced, order
@@ -1076,9 +795,7 @@ class SteeredLLM:
         if layers is None:
             layers = list(range(self.num_layers))
 
-        # Register capture hooks
         captured = {}
-        handles = []
 
         def make_hook(layer_idx):
             def hook(module, input, output):
@@ -1086,15 +803,9 @@ class SteeredLLM:
                 captured[layer_idx] = hidden.detach().clone()
             return hook
 
-        try:
-            for layer_idx in layers:
-                layer = self._get_layer_module(layer_idx)
-                handles.append(layer.register_forward_hook(make_hook(layer_idx)))
-            inputs = self.tokenizer(text, return_tensors="pt")
-            inputs = {k: v.to(self.model.device) for k, v in inputs.items()}
-            with self.steering_disabled(), torch.no_grad():
-                self.model(**inputs)
-            return captured
-        finally:
-            for handle in handles:
-                handle.remove()
+        hooks = [(self._get_layer_module(index), make_hook(index)) for index in layers]
+        inputs = self.tokenizer(text, return_tensors="pt")
+        inputs = {k: v.to(self.model.device) for k, v in inputs.items()}
+        with forward_hooks(hooks), self.steering_disabled(), torch.no_grad():
+            self.model(**inputs)
+        return captured

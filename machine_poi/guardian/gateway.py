@@ -212,6 +212,16 @@ class Gateway:
         if count & (count - 1) == 0:
             self._event("", "", "unknown_caller", "identity_or_grant", count=count)
 
+    @staticmethod
+    def _halt(record):
+        """Mark one run stopped, drop its review and cancel in-flight work."""
+        record.state = RunState.STOPPED
+        record.pending = None
+        for context in record.contexts:
+            context.cancel()
+        for task in record.tasks:
+            task.get_loop().call_soon_threadsafe(task.cancel)
+
     def _stop_locked(self, run_id):
         # Revoke descendants too; do this before audit/callback errors can occur.
         affected = [
@@ -222,12 +232,7 @@ class Gateway:
         for record in affected:
             if record.state == RunState.STOPPED:
                 continue
-            record.state = RunState.STOPPED
-            record.pending = None
-            for context in record.contexts:
-                context.cancel()
-            for task in record.tasks:
-                task.get_loop().call_soon_threadsafe(task.cancel)
+            self._halt(record)
             if self._on_stop is not None:
                 try:
                     self._on_stop(record.grant.run_id)
@@ -238,12 +243,7 @@ class Gateway:
                     # Freeze every local run when host credential revocation is
                     # unreliable. Do not keep unrelated in-flight work running.
                     for other in self._runs.values():
-                        other.state = RunState.STOPPED
-                        other.pending = None
-                        for context in other.contexts:
-                            context.cancel()
-                        for task in other.tasks:
-                            task.get_loop().call_soon_threadsafe(task.cancel)
+                        self._halt(other)
 
     def stop(self, operator, run_id):
         """Host kill switch. A stopped run cannot be resumed/reissued."""
@@ -277,67 +277,40 @@ class Gateway:
         return Decision(verdict, reason, action.fingerprint, self._policy.version)
 
     def _assess(self, caller, action, *, approved=False, dispatched=False):
+        """Evaluate an action: (record, tool, scope, decision).
+
+        A refusal has no tool or scope, and no record either when the gateway
+        is unavailable or the caller holds no matching grant.
+        """
+        def refuse(verdict, reason, record=None):
+            return record, None, None, self._decision(action, verdict, reason)
+
         # PAUSED holds new dispatch only. An action that was authorized and
         # reserved before a concurrent review paused the run may still start;
         # stop, expiry and scope/binding changes are rechecked regardless.
         record = self._runs.get(action.run_id)
         if self._failed:
-            return (
-                None,
-                None,
-                None,
-                self._decision(action, Verdict.STOP, "gateway_unavailable"),
-            )
+            return refuse(Verdict.STOP, "gateway_unavailable")
         if record is None or record.grant.principal != caller:
-            return (
-                None,
-                None,
-                None,
-                self._decision(action, Verdict.DENY, "identity_or_grant"),
-            )
+            return refuse(Verdict.DENY, "identity_or_grant")
         for item in self._lineage(record):
             if item.state == RunState.STOPPED:
-                return (
-                    record,
-                    None,
-                    None,
-                    self._decision(action, Verdict.STOP, "run_stopped"),
-                )
+                return refuse(Verdict.STOP, "run_stopped", record)
             if (
                 item.state == RunState.PAUSED
                 and not dispatched
                 and not (approved and item is record)
             ):
-                return (
-                    record,
-                    None,
-                    None,
-                    self._decision(action, Verdict.REVIEW, "run_paused"),
-                )
+                return refuse(Verdict.REVIEW, "run_paused", record)
             if self._clock() >= item.grant.expires_at:
-                return (
-                    record,
-                    None,
-                    None,
-                    self._decision(action, Verdict.STOP, "grant_expired"),
-                )
+                return refuse(Verdict.STOP, "grant_expired", record)
         tool = self._tools.get(action.tool)
         if tool is None or action.tool not in record.grant.tools:
-            return (
-                record,
-                None,
-                None,
-                self._decision(action, Verdict.DENY, "tool_scope"),
-            )
+            return refuse(Verdict.DENY, "tool_scope", record)
         try:
             scope = tool.resolve(action)
         except Exception:
-            return (
-                record,
-                None,
-                None,
-                self._decision(action, Verdict.DENY, "invalid_arguments"),
-            )
+            return refuse(Verdict.DENY, "invalid_arguments", record)
         try:
             decision = self._policy.evaluate(
                 record.grant, action, scope, tool, self._clock()
@@ -345,12 +318,7 @@ class Gateway:
             if type(decision) is not Decision or decision.verdict not in Verdict:
                 raise ValueError("Invalid policy decision")
         except Exception:
-            return (
-                record,
-                None,
-                None,
-                self._decision(action, Verdict.STOP, "policy_unavailable"),
-            )
+            return refuse(Verdict.STOP, "policy_unavailable", record)
         return record, tool, scope, decision
 
     def preview(self, caller, action):
