@@ -132,7 +132,7 @@ def test_tool_spec_rejects_invalid_nested_arguments_before_any_effect():
         bad = await gateway.submit("agent", action("c", {"to": ["mallory@evil.com"]}))
         assert bad.decision.verdict == Verdict.DENY
         assert bad.decision.reason == "invalid_arguments" and len(effects) == 1
-        assert gateway.state("run") == RunState.STOPPED
+        assert gateway.state("run") == RunState.RUNNING  # refused, not stopped
 
     asyncio.run(scenario())
 

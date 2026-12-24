@@ -112,16 +112,224 @@ def test_only_host_can_issue_approve_or_stop():
     [
         ({"resource": "document:secret"}, "resource_scope"),
         ({"destination": "attacker.example"}, "destination_scope"),
-        ({"approved": True}, "invalid_arguments"),
-        ({"resource": {"safe": "document:1"}}, "invalid_arguments"),
     ],
 )
-def test_argument_scope_and_spoofed_approval(change, reason):
+def test_out_of_scope_arguments_stop_the_run(change, reason):
     rig = Rig()
     outcome = run(rig.gateway.submit("agent", rig.action(**change)))
     assert outcome.decision.reason == reason
     assert rig.gateway.state("run") == RunState.STOPPED
     assert not rig.effects
+
+
+@pytest.mark.parametrize(
+    "malformed,reason",
+    [
+        (lambda rig: replace(rig.action(), tool="wriet"), "unknown_tool"),
+        (lambda rig: rig.action(approved=True), "invalid_arguments"),
+        (
+            lambda rig: rig.action(resource={"safe": "document:1"}),
+            "invalid_arguments",
+        ),
+        (
+            lambda rig: ProposedAction.create("run", "a", "write", {"body": "x"}),
+            "invalid_arguments",
+        ),
+    ],
+)
+def test_malformed_request_is_refused_and_can_be_corrected(malformed, reason):
+    async def scenario():
+        rig = Rig()
+        outcome = await rig.gateway.submit("agent", malformed(rig))
+        assert outcome.status == "blocked" and outcome.decision.reason == reason
+        assert not rig.effects and not rig.revoked
+        assert rig.gateway.state("run") == RunState.RUNNING
+        # The corrected request may reuse the refused one's IDs.
+        assert (await rig.gateway.submit("agent", rig.action())).status == "executed"
+
+    run(scenario())
+
+
+def test_malformed_requests_count_as_attempts():
+    async def scenario():
+        rig = Rig()
+        rig.gateway.issue(
+            "operator", replace(rig.grant, run_id="limited", max_attempts=2)
+        )
+        bad = replace(rig.action(), run_id="limited", tool="wriet")
+        reasons = [
+            (await rig.gateway.submit("agent", bad)).decision.reason for _ in range(3)
+        ]
+        assert reasons == ["unknown_tool", "unknown_tool", "attempt_limit"]
+        assert rig.gateway.state("limited") == RunState.STOPPED
+
+    run(scenario())
+
+
+def test_adapter_that_cannot_resolve_scope_stops_the_run():
+    def describe(args):
+        raise ValueError("ambiguous alias")
+
+    rig = Rig(describe=describe)
+    outcome = run(rig.gateway.submit("agent", rig.action()))
+    assert outcome.decision.reason == "scope_unresolved"
+    assert rig.gateway.state("run") == RunState.STOPPED
+
+
+def test_declined_action_never_runs_and_the_run_continues():
+    async def scenario():
+        rig = Rig(
+            describe=lambda args: ActionScope(
+                frozenset({args["resource"]}), requires_review=args["body"] == "ask"
+            )
+        )
+        await rig.gateway.submit("agent", rig.action("a", body="ask"))
+        pending = rig.gateway.pending("operator", "run")
+        with pytest.raises(PermissionError):
+            rig.gateway.decline("agent", "run", pending.action_hash)
+        with pytest.raises(ValueError):
+            rig.gateway.decline("operator", "run", "forged-hash")
+        out = rig.gateway.decline("operator", "run", pending.action_hash)
+        assert out.status == "blocked" and out.decision.reason == "operator_declined"
+        with pytest.raises(ValueError):
+            await rig.gateway.approve("operator", "run", pending.action_hash)
+        with pytest.raises(ValueError):
+            rig.gateway.decline("operator", "run", pending.action_hash)
+        assert not rig.effects and not rig.revoked
+        assert (await rig.gateway.submit("agent", rig.action("b"))).status == "executed"
+        assert [e["event"] for e in rig.audit.records].count("declined") == 1
+        # The declined action's IDs stay used.
+        again = await rig.gateway.submit("agent", rig.action("a", body="ask"))
+        assert again.decision.reason == "replay"
+
+    run(scenario())
+
+
+def test_unanswered_review_expires_and_releases_the_run():
+    async def scenario():
+        rig = Rig(
+            describe=lambda args: ActionScope(
+                frozenset({args["resource"]}), requires_review=args["body"] == "ask"
+            )
+        )
+        await rig.gateway.submit("agent", rig.action("a", body="ask"))
+        assert (
+            await rig.gateway.submit("agent", rig.action("b"))
+        ).decision.reason == "run_paused"
+        rig.now += 301
+        assert (await rig.gateway.submit("agent", rig.action("c"))).status == "executed"
+        assert rig.gateway.pending("operator", "run") is None
+        assert [e["body"] for e in rig.effects] == ["hello"]
+        assert [e["event"] for e in rig.audit.records].count("review_expired") == 1
+
+    run(scenario())
+
+
+def test_expired_parent_review_releases_its_child():
+    async def scenario():
+        rig = Rig(review=True)
+        rig.gateway.issue(
+            "operator",
+            replace(rig.grant, run_id="child", principal="kid", parent_run_id="run"),
+        )
+        await rig.gateway.submit("agent", rig.action())
+        child_action = replace(rig.action(), run_id="child")
+        out = await rig.gateway.submit("kid", child_action)
+        assert out.decision.reason == "run_paused"
+        rig.now += 301
+        assert (await rig.gateway.submit("kid", child_action)).status == "pending"
+
+    run(scenario())
+
+
+@pytest.mark.parametrize("ending", ["approve", "decline", "expire"])
+@pytest.mark.parametrize("signal_while_paused", [False, True])
+def test_risk_signal_survives_a_review(ending, signal_while_paused):
+    async def scenario():
+        rig = Rig(review=True)
+        if not signal_while_paused:
+            rig.gateway.observe("operator", "run", "injection_indicator")
+        await rig.gateway.submit("agent", rig.action())
+        if signal_while_paused:
+            rig.gateway.observe("operator", "run", "injection_indicator")
+        assert rig.gateway.state("run") == RunState.PAUSED
+        pending = rig.gateway.pending("operator", "run")
+        if ending == "approve":
+            await rig.gateway.approve("operator", "run", pending.action_hash)
+        elif ending == "decline":
+            rig.gateway.decline("operator", "run", pending.action_hash)
+        else:
+            rig.now += 301
+        assert rig.gateway.state("run") == RunState.OBSERVE
+
+    run(scenario())
+
+
+def test_audit_failure_while_expiring_a_review_fails_closed():
+    class FailingLog(AuditLog):
+        def append(self, **kwargs):
+            if kwargs["event"] == "review_expired":
+                raise OSError("disk full")
+            super().append(**kwargs)
+
+    async def scenario():
+        rig = Rig(review=True, audit=FailingLog())
+        await rig.gateway.submit("agent", rig.action())
+        rig.now += 301
+        out = await rig.gateway.submit("agent", rig.action("b"))
+        assert out.status == "blocked"
+        assert out.decision.reason == "gateway_unavailable"
+        assert rig.gateway.state("run") == RunState.STOPPED and not rig.effects
+
+    run(scenario())
+
+
+def test_tool_time_limit_interrupts_and_stops():
+    effects = []
+
+    async def hang(args, context):
+        await asyncio.sleep(60)
+        effects.append(args)
+
+    async def scenario():
+        rig = Rig()
+        slow = ToolSpec(
+            "slow",
+            "1",
+            {},
+            lambda args: ActionScope(frozenset({"document:1"})),
+            hang,
+            timeout_seconds=0.01,
+        )
+        gateway = Gateway([slow], operators={"operator"}, clock=lambda: 1000.0)
+        gateway.issue("operator", replace(rig.grant, tools=frozenset({"slow"})))
+        out = await gateway.submit(
+            "agent", ProposedAction.create("run", "a", "slow", {})
+        )
+        assert out.status == "interrupted" and out.decision.reason == "tool_timeout"
+        assert gateway.state("run") == RunState.STOPPED and not effects
+
+    run(scenario())
+
+
+@pytest.mark.parametrize("limit", [0, -1, float("inf"), float("nan"), True, "5"])
+def test_tool_time_limit_is_validated(limit):
+    with pytest.raises(ValueError):
+        ToolSpec("t", "1", {}, lambda a: None, lambda a, c: None, timeout_seconds=limit)
+
+
+def test_deeply_nested_arguments_are_rejected():
+    deep = '{"a":' + "[" * 30000 + "]" * 30000 + "}"
+    with pytest.raises(ValueError):
+        ProposedAction("run", "a", "write", deep, "a")
+    nested = []
+    for _ in range(100_000):
+        nested = [nested]
+    with pytest.raises(ValueError):
+        ProposedAction.create("run", "a", "write", {"a": nested})
+    # Brackets inside strings, escaped quotes included, are not nesting.
+    text = 'say \\"' + "[" * 500
+    assert ProposedAction.create("run", "a", "write", {"a": text}).arguments["a"] == text
 
 
 def test_policy_uses_adapter_data_class_not_agent_claim():
@@ -152,7 +360,7 @@ def test_missing_expired_and_unknown_tool_grants():
         unknown = ProposedAction.create("run", "a", "shell", {"command": "anything"})
         assert (
             await other.gateway.submit("agent", unknown)
-        ).decision.reason == "tool_scope"
+        ).decision.reason == "unknown_tool"
 
     run(scenario())
 

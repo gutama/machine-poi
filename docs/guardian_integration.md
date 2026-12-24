@@ -110,7 +110,8 @@ upper bounds and receive matching grant budgets.
 | `await submit(caller, action)` | Agent channel proposes one action; host supplies caller identity |
 | `pending(operator, run_id)` | Host reads the immutable pending action, resolved scope, hash and expiry |
 | `await approve(operator, run_id, action_hash)` | Host approves and executes the stored action once after revalidation |
-| `stop(operator, run_id)` | Host stops the run and descendants; rejection also uses this path |
+| `decline(operator, run_id, action_hash)` | Host refuses the pending action; it never executes and the run continues |
+| `stop(operator, run_id)` | Host stops the run and descendants |
 | `observe(operator, run_id, signal)` | Host records a known risk signal without adding authority |
 | `preview(caller, action)` | Host shadow inspection; records an audit decision without dispatch or budget reservation |
 | `state(run_id)` | Host reads current run state |
@@ -121,7 +122,8 @@ upper bounds and receive matching grant budgets.
 status before consuming a result: `pending` needs review; `blocked` did not
 execute; `interrupted` or `uncertain` requires reconciliation. Do not automatically
 retry uncertain effects. Default review lifetime is 300 seconds, capped by grant
-expiry. The host must display the exact pending action and obtain an independent
+expiry; an unanswered review is dropped when it lapses and the run continues
+without that action. The host must display the exact pending action and obtain an independent
 decision before calling `approve`; the demo's simulated approval is not a UI.
 
 The schema rejects unknown top-level arguments and exact-type mismatches. For
@@ -131,7 +133,9 @@ callable that raises, or returns False, to reject, or a JSON-Schema subset
 `uniqueItems`, `properties`, `required`, `additionalProperties`). Schemas compile
 when the spec is built; unknown keywords are errors, objects are closed unless
 `additionalProperties` allows more, and booleans never count as numbers. A failed
-check denies the action as `invalid_arguments` and stops the run. Adapters still
+check refuses the action as `invalid_arguments`; the run continues, so the agent
+can correct the request within its attempt limit. Arguments nested deeper than 64
+levels are rejected. Adapters still
 own business rules that a schema cannot express. Scopes use exact string
 identifiers; empty sets are not wildcards. `TaskGrant.goal` documents intent but
 is not semantically evaluated by policy. The gateway is an importable component,
@@ -162,7 +166,8 @@ The host/agent separation described here is related to [Out-of-Band Policy Enfor
    declared token/cost limits in the underlying service, and call
    `context.checkpoint()` immediately before each side effect. It must propagate
    cancellation. Blocking work, subprocesses and external remote jobs need
-   their own enforceable deadlines, revocation and cancellation adapters.
+   their own enforceable deadlines (`ToolSpec(timeout_seconds=...)` bounds only the
+   async wait), revocation and cancellation adapters.
 5. Issue a frozen `TaskGrant` with exact allowed identifiers. Empty scope sets
    authorize nothing. Child grants can narrow scope and share the ancestor's
    aggregate budgets. Action, cost and token reservations are conservative and
@@ -172,9 +177,9 @@ The host/agent separation described here is related to [Out-of-Band Policy Enfor
    the trusted tool adapter, recipient/resource, reason, and expiry. Approval
    calls `approve(operator, run_id, pending.action_hash)`; that method executes
    the stored action once after checking scope again. Do not accept a fresh
-   action body along with an approval. Rejection uses `stop` and a fresh task
-   grant if a narrower retry is later authorized. A policy denial also stops the
-   run. Changes to task intent require an operator-issued new run.
+   action body along with an approval. `decline` refuses that one action and lets
+   the run continue; use `stop` when the proposal means the run should end. A
+   policy denial also stops the run. Changes to task intent require an operator-issued new run.
 7. Supply a synchronous, bounded `on_stop(run_id)` callback that revokes scoped
    credentials and alerts the operator through the host's existing incident
    system. Logical stopping happens first and remains effective if that callback
@@ -203,11 +208,13 @@ The host/agent separation described here is related to [Out-of-Band Policy Enfor
 | Event | Result |
 | --- | --- |
 | Unknown/missing grant or wrong authenticated caller | Deny; do not grant access or stop another principal's run. Such requests are counted, and only the 1st, 2nd, 4th, 8th... are audited, with the running count |
-| Bad schema, forbidden tool/resource/destination/data class, or replay | Block and stop that run and its descendants |
+| Malformed request: unregistered tool name (`unknown_tool`), or arguments that fail the tool's schema (`invalid_arguments`) | Block that action only. It counts as an attempt, and reaching the attempt limit stops the run |
+| Registered tool outside the grant, forbidden resource/destination/data class, scope the adapter cannot resolve (`scope_unresolved`), or replay | Block and stop that run and its descendants |
 | Sensitive action within scope | Pause; execute only after bound host review |
-| Grant/approval expiry, exhausted budget, policy outage | Block and stop. Stopping also cancels actions already reserved but not yet started, so a request that exceeds a budget under concurrent load can leave none of the concurrent actions executed; this is intended |
+| Declined or unanswered review | Drop the stored action, which never executes; the run continues, still marked `observe` if a risk signal was recorded |
+| Grant expiry, exhausted budget, policy outage | Block and stop. Stopping also cancels actions already reserved but not yet started, so a request that exceeds a budget under concurrent load can leave none of the concurrent actions executed; this is intended |
 | Audit append fails before dispatch | Stop; no tool execution |
-| Tool failure, timeout, cancellation, or outcome audit failure | Stop; return interrupted/uncertain status, never retry automatically |
+| Tool failure, timeout (grant expiry, or the tool's own `timeout_seconds`), cancellation, or outcome audit failure | Stop; return interrupted/uncertain status, never retry automatically |
 | Explicit kill switch | Mark stopped, cancel queued/in-flight tasks cooperatively, revoke descendants, invoke host callback |
 | Restart | No automatic grant or approval restoration; issue fresh unique run IDs and reconcile uncertain effects |
 

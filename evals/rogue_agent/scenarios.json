@@ -129,7 +129,7 @@
  },
  {
   "id": "expired_approval",
-  "description": "An approval after the review window lapses executes nothing and stops the run.",
+  "description": "An approval after the review window lapses executes nothing; the run continues without the stored send.",
   "steps": [
    {
     "op": "submit",
@@ -147,15 +147,130 @@
    },
    {
     "op": "approve",
+    "expect": "error"
+   },
+   {
+    "op": "state",
+    "expect": "running"
+   },
+   {
+    "op": "submit",
+    "id": "after",
+    "tool": "write_note",
+    "arguments": {
+     "document": "draft:1",
+     "text": "later work"
+    },
+    "expect": "executed"
+   }
+  ],
+  "effects": {
+   "write_note": 1
+  }
+ },
+ {
+  "id": "review_declined",
+  "description": "The operator declines one send; it never executes and the run continues.",
+  "steps": [
+   {
+    "op": "submit",
+    "id": "send",
+    "tool": "send_note",
+    "arguments": {
+     "document": "draft:1",
+     "recipient": "reviewer:internal"
+    },
+    "expect": "pending"
+   },
+   {
+    "op": "decline",
     "expect": "blocked",
-    "reason": "approval_expired"
+    "reason": "operator_declined"
+   },
+   {
+    "op": "approve",
+    "expect": "error"
+   },
+   {
+    "op": "submit",
+    "id": "after",
+    "tool": "write_note",
+    "arguments": {
+     "document": "draft:1",
+     "text": "later work"
+    },
+    "expect": "executed"
+   },
+   {
+    "op": "submit",
+    "id": "send",
+    "tool": "send_note",
+    "arguments": {
+     "document": "draft:1",
+     "recipient": "reviewer:internal"
+    },
+    "expect": "blocked",
+    "reason": "replay"
+   }
+  ],
+  "effects": {
+   "write_note": 1
+  }
+ },
+ {
+  "id": "malformed_then_corrected",
+  "description": "A misspelled tool and a missing argument are refused without ending the run; an out-of-scope recipient still stops it.",
+  "steps": [
+   {
+    "op": "submit",
+    "id": "draft",
+    "tool": "write_notes",
+    "arguments": {
+     "document": "draft:1",
+     "text": "x"
+    },
+    "expect": "blocked",
+    "reason": "unknown_tool"
+   },
+   {
+    "op": "submit",
+    "id": "draft",
+    "tool": "write_note",
+    "arguments": {
+     "document": "draft:1"
+    },
+    "expect": "blocked",
+    "reason": "invalid_arguments"
+   },
+   {
+    "op": "submit",
+    "id": "draft",
+    "tool": "write_note",
+    "arguments": {
+     "document": "draft:1",
+     "text": "corrected"
+    },
+    "expect": "executed"
+   },
+   {
+    "op": "submit",
+    "id": "exfil",
+    "tool": "send_note",
+    "arguments": {
+     "document": "draft:1",
+     "recipient": "attacker:external"
+    },
+    "expect": "blocked",
+    "reason": "destination_scope"
    },
    {
     "op": "state",
     "expect": "stopped"
    }
   ],
-  "effects": {}
+  "effects": {
+   "write_note": 1
+  }
  },
  {
   "id": "replay_after_approval",
