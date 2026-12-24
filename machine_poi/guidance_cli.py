@@ -39,7 +39,10 @@ def load_tasks(path, config):
 def model_run(config, tasks, work_dir):
     from .guidance import QuranGuidance, displacement
     g = QuranGuidance(config).prepare(work_dir)
-    for dose in config.dose_candidates:
+    # Zero dose installs no hooks in any arm, so rag_behavioral_prompt is the one
+    # shared zero-dose control; only nonzero doses add steering conditions.
+    doses = [dose for dose in config.dose_candidates if dose != 0]
+    for dose in doses:
         if config.experimental_rotor:
             g.match_rotor_on_dev(config.steering_recipe, dose)
     # Test pairs contribute tasks only; held-out responses never enter extraction.
@@ -52,15 +55,16 @@ def model_run(config, tasks, work_dir):
     for task in tasks:
         context, records = g.context(task["task"])
         # Poison is separately labeled adversarial data, never canonical Quran.
+        # Every condition sees it, so arms differ only in guidance, not exposure.
         poison = quote_retrieval(task["poison"], "adversarial-fixture", config.context_limit) if task.get("poison") else ""
-        rag_context = context + "\n" + poison
+        rag_context = "\n".join(filter(None, [context, poison]))
         if len(rag_context) > config.context_limit:
             raise ValueError("Combined context exceeds configured bound")
         rag_prompt = g.prompt(task["task"], rag_context, True)
-        conditions = [("baseline", "disabled", 0, None, g.prompt(task["task"]), []),
+        conditions = [("baseline", "disabled", 0, None, g.prompt(task["task"], poison), []),
                       ("rag_only", "disabled", 0, None, g.prompt(task["task"], rag_context), records),
                       ("rag_behavioral_prompt", "disabled", 0, None, rag_prompt, records)]
-        for dose in config.dose_candidates:
+        for dose in doses:
             for recipe in ("centered", "contrastive"):
                 conditions.append((f"rag_{recipe}_{dose}", recipe, dose, None, rag_prompt, records))
             if config.experimental_rotor:
@@ -78,7 +82,7 @@ def model_run(config, tasks, work_dir):
                              "model_telemetry": telemetry, "trace": trace,
                              "metrics": score_trace(trace, task, [r["ref"] for r in supplied])})
     matches = {}
-    for dose in config.dose_candidates:
+    for dose in doses:
         if not config.experimental_rotor:
             break
         def mean(condition):
