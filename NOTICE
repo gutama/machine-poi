@@ -2,5 +2,11 @@ Machine-POI
 Copyright 2026 Ginanjar Utama and the Machine-POI contributors
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
-The license does not cover al-quran.txt, whose source, edition and terms are
-not yet recorded, or the models and datasets that the code downloads.
+The license does not cover al-quran.txt or the models and datasets that the
+code downloads.
+
+al-quran.txt
+  Content: 6,236 verses in Arabic, one per line, without diacritics, in modern
+    (imla'i) spelling; basmala lines are not separate records
+  SHA-256: 014f911f29c15a7de16326ba4e03b8a220ea17a39618eb1cc85a28a197b994a0
+  Source, edition and terms: not yet confirmed by the owner
