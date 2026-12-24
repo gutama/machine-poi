@@ -7,13 +7,14 @@ Creates semantic embeddings from Quranic verses using models like:
 """
 
 import logging
+import re
 from collections import OrderedDict
 from pathlib import Path
 from typing import Optional, Union, List, Dict, Literal
 import numpy as np
-import torch
 
 from .config import EMBEDDING_MODELS, STEERING_DEFAULTS
+from .device import resolve_device
 from .corpus import Passage, Resolution, group_passages, load_verses
 
 # Setup module logger
@@ -107,7 +108,6 @@ class QuranEmbeddings:
             use_fp16: Use half precision for memory efficiency
             max_length: Maximum sequence length for embeddings
         """
-        import re
         if trust_remote_code and not re.fullmatch(r"[0-9a-fA-F]{40}", revision or ""):
             raise ValueError("Remote code requires a pinned commit revision")
         self.revision = revision
@@ -116,16 +116,7 @@ class QuranEmbeddings:
         self.max_length = max_length
         self.use_fp16 = use_fp16
 
-        # Determine device
-        if device is None:
-            if torch.cuda.is_available():
-                self.device = "cuda"
-            elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-                self.device = "mps"
-            else:
-                self.device = "cpu"
-        else:
-            self.device = device
+        self.device = resolve_device(device)
 
         self.model = None
         self.tokenizer = None

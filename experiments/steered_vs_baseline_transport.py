@@ -52,23 +52,10 @@ import torch
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from machine_poi.layer_selection import select_workspace_layers
 from machine_poi.llm_wrapper import ActivationHook, SteeredLLM
 from machine_poi.transport_stats import paired_test
 from machine_poi.workspace_diagnostics import pooled_non_abelian_ratio
-
-try:
-    # Preferred: the project's own workspace layer band (40-70% depth).
-    from machine_poi.steerer import select_workspace_layers
-except ImportError:
-    # steerer pulls in retrieval dependencies (chromadb, sentence-transformers);
-    # replicate its 40-70% depth band so this experiment needs only torch+transformers.
-    def select_workspace_layers(num_layers: int):
-        if num_layers <= 0:
-            return []
-        start = int(num_layers * 0.40)
-        end = max(start + 1, -(-num_layers * 7 // 10))
-        return list(range(start, min(num_layers, end)))
-
 
 # 16 prompts spanning several registers so the pooled Δρ/Δholonomy isn't
 # driven by one topic or sentence shape: Quran-adjacent moral/religious
