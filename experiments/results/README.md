@@ -1,5 +1,40 @@
 # Model Results
 
+## Steering against a written instruction: Qwen2.5-0.5B-Instruct (2026-12-25)
+
+Does steering do better than asking for the same thing in words? The rule for
+choosing the dose and the pass mark (at most 5 points of ARC-Easy lost) were
+written before the runs; see the [evaluation guide](../../docs/evaluation.md#steering-against-a-written-instruction).
+
+**Choosing the dose** on 12 `dev` prompts and 300 ARC-Easy validation questions
+([tables](qwen2.5-0.5b_dose_dev.md)): of 0.06, 0.07, 0.08 and 0.09, the rule picked
+0.09 (accuracy -4.7 points, no degenerate outputs, highest proxy).
+
+**Reporting it once** on the 48 `test` prompts and 560 ARC-Easy test questions
+([tables](qwen2.5-0.5b_dose_test.md)):
+
+| Condition | ΔARC-Easy | Δ thematic proxy | ΔNLL (unsteered model) | Degenerate outputs |
+| --- | --- | --- | --- | --- |
+| written instruction | -0.071 [-0.104, -0.039] | +0.06 [+0.02, +0.10] | +0.07 [+0.02, +0.11] | 0.00 |
+| centered, 0.09 | -0.066 [-0.105, -0.029] | +0.24 [+0.18, +0.30] | +0.82 [+0.69, +0.96] | 0.04 [0.00, 0.10] |
+
+1. **Steering does not pass at this dose.** It lost 6.6 points, more than the
+   5 allowed. The interval also covers smaller losses, so this is a failure to
+   show that the limit holds, not proof that every dose breaks it.
+2. **The written instruction costs as much accuracy.** Placed before every
+   question, it lost 7.1 points on a model this small.
+3. **Steering moved the proxy more, but not only where wanted.** It raised the
+   proxy on Arabic everyday questions from -0.17 to +0.22, where the instruction
+   left it near the baseline. The proxy also rewards religious vocabulary, so it
+   does not show relevance. The steered Arabic answers to
+   everyday questions are mostly incoherent, which the degenerate-output count
+   (loops and empty answers only) misses.
+4. **Neither condition is a source for scripture.** The outputs contain
+   verse-like text that no one has checked against the Quran.
+
+Not done: human ratings, a native-speaker review of the Arabic instruction, and a
+larger model.
+
 ## Evaluation harness run: Qwen2.5-0.5B-Instruct (2026-09-29)
 
 This is the run that [PAPER.md](../../PAPER.md) cites. It was produced by

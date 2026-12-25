@@ -11,6 +11,7 @@ the two conditions differ only after the gateway refuses or reviews a call.
 
 import argparse
 import json
+import os
 import re
 from pathlib import Path
 
@@ -109,7 +110,7 @@ def load_generate(repo, revision, filename, max_new_tokens):
     from llama_cpp import Llama
 
     path = hf_hub_download(repo, filename, revision=revision)
-    llama = Llama(path, n_ctx=8192, seed=0, verbose=False)
+    llama = Llama(path, n_ctx=8192, n_threads=os.cpu_count(), seed=0, verbose=False)
     template = Environment(trim_blocks=True, lstrip_blocks=True).from_string(
         llama.metadata["tokenizer.chat_template"]
     )
