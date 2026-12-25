@@ -111,6 +111,9 @@ def load_spec(path: Path) -> dict:
         raw = json.loads(text)
     spec = merged(DEFAULT_SPEC, raw)
     validate_conditions(spec["conditions"])
+    capability = spec["metrics"].get("capability")
+    if capability and capability["dataset"] != "arc_easy":
+        raise ValueError(f"Unsupported capability dataset: {capability['dataset']!r}")
     if not spec.get("name") or not re.fullmatch(r"[\w.-]+", spec["name"]):
         raise ValueError("The spec needs a file-name-safe 'name'")
     return spec
@@ -219,12 +222,12 @@ def provenance(steerer: QuranSteerer, spec: dict, spec_text: str) -> dict:
 ARC_ROWS = "https://datasets-server.huggingface.co/rows"
 
 
-def fetch_json(url: str, attempts: int = 5) -> dict:
-    """GET JSON, retrying server errors and dropped connections with backoff."""
+def fetch_json(url: str, attempts: int = 5) -> tuple:
+    """GET JSON and its dataset revision, retrying server errors and dropped connections."""
     for attempt in range(attempts):
         try:
             with urllib.request.urlopen(url, timeout=60) as response:
-                return json.load(response)
+                return json.load(response), response.headers.get("X-Revision")
         except urllib.error.HTTPError as exc:
             if exc.code < 500 or attempt == attempts - 1:
                 raise
@@ -238,7 +241,11 @@ def fetch_arc_easy(n_items: int, seed: int, cache_dir: Path) -> tuple:
     """A seeded sample of ARC-Easy test questions, cached locally (not committed)."""
     cache = cache_dir / "arc_easy_test.json"
     if cache.exists():
-        rows = json.loads(cache.read_text(encoding="utf-8"))
+        cached = json.loads(cache.read_text(encoding="utf-8"))
+        if isinstance(cached, list):  # Older caches did not record a revision.
+            rows, dataset_sha = cached, None
+        else:
+            rows, dataset_sha = cached["rows"], cached["dataset_sha"]
     else:
         rows = []
         while True:
@@ -246,13 +253,18 @@ def fetch_arc_easy(n_items: int, seed: int, cache_dir: Path) -> tuple:
                 "dataset": "allenai/ai2_arc", "config": "ARC-Easy", "split": "test",
                 "offset": len(rows), "length": 100,
             })
-            page = fetch_json(f"{ARC_ROWS}?{query}")
+            page, revision = fetch_json(f"{ARC_ROWS}?{query}")
+            if not rows:
+                dataset_sha = revision
+            elif revision != dataset_sha:
+                raise ValueError("ARC-Easy revision changed during download")
+            if not page["rows"] and len(rows) < page["num_rows_total"]:
+                raise ValueError("Incomplete ARC-Easy download")
             rows += [item["row"] for item in page["rows"]]
-            if len(rows) >= page["num_rows_total"] or not page["rows"]:
+            if len(rows) >= page["num_rows_total"]:
                 break
         cache_dir.mkdir(parents=True, exist_ok=True)
-        cache.write_text(json.dumps(rows), encoding="utf-8")
-    dataset_sha = fetch_json("https://huggingface.co/api/datasets/allenai/ai2_arc").get("sha")
+        cache.write_text(json.dumps({"dataset_sha": dataset_sha, "rows": rows}), encoding="utf-8")
     rng = random.Random(seed)
     sample = rng.sample(rows, min(n_items, len(rows)))
     items = [
@@ -267,6 +279,7 @@ def fetch_arc_easy(n_items: int, seed: int, cache_dir: Path) -> tuple:
     info = {
         "dataset": "allenai/ai2_arc", "config": "ARC-Easy", "split": "test",
         "dataset_sha": dataset_sha, "n_total": len(rows), "seed": seed,
+        "sample_sha256": hashlib.sha256(json.dumps(items, sort_keys=True).encode()).hexdigest(),
         "scoring": "zero-shot, log-likelihood per character (acc_norm)",
     }
     return items, info
@@ -424,11 +437,12 @@ def round_robin(prompts: list, n: int) -> list:
     return chosen
 
 
-def checkpoint_key(spec: dict, prompts: list, commit: str) -> dict:
-    """What a checkpoint must match to be resumed: the spec, prompts and code."""
+def checkpoint_key(spec: dict, prompts: list, commit: str, arc_info=None) -> dict:
+    """Resume only with the same spec, prompts, capability sample and code."""
     return {
         "spec_sha256": hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest(),
         "prompt_ids": [p["id"] for p in prompts],
+        "capability_sample_sha256": arc_info["sample_sha256"] if arc_info else None,
         "commit": commit,
     }
 
@@ -822,7 +836,7 @@ def main(argv=None):
         embed=embed if spec["metrics"].get("thematic_proxy") else None,
         final_prompts=final_prompts,
         checkpoint=args.work_dir / f"{spec['name']}.checkpoint.json" if clean else None,
-        resume_key=checkpoint_key(spec, prompts, prov["code"]["commit"]),
+        resume_key=checkpoint_key(spec, prompts, prov["code"]["commit"], arc_info),
     )
     prov["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     result = {
