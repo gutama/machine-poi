@@ -20,7 +20,7 @@ committed. `--limit N` runs the first N prompts only, for smoke tests.
 
 When the working tree is clean, each finished condition is also saved to
 `.eval_work/<name>.checkpoint.json`. Rerunning the same spec on the same commit
-and prompts resumes from it after an interruption, and the result lists the
+with the same prompts and capability sample resumes after an interruption. The result lists the
 resumed conditions in `resumed_conditions`. A dirty tree never checkpoints.
 
 ## Agent and geometry extension
@@ -46,7 +46,7 @@ A JSON or YAML file. Everything except `name` and `conditions` has a default
 | `decoding.max_new_tokens`, `chat_template` | Greedy decoding length; `null` applies the model's chat template when it has one |
 | `steering` | `layer_distribution`, `target_layers`, and the verse `sample_size` and `chunk_by` used to build vectors |
 | `conditions` | List of `{name, recipe, control, dose_ratio, rag}`; one must be `baseline` with no steering or retrieval |
-| `metrics` | `capability` (ARC-Easy items), `transport` (prompts, `eta`, loop positions), `thematic_proxy` (verses in the centroid); `null` disables one |
+| `metrics` | `capability` (only `dataset: arc_easy` is supported), `transport` (prompts, `eta`, loop positions), `thematic_proxy` (verses in the centroid); `null` disables one |
 | `rag.use_domain_bridges` | Whether retrieval adds keyword bridge queries |
 | `rating_sheet` | Outputs per condition and prompt category for the blinded sheet |
 | `bootstrap` | Resamples for intervals and permutations for p-values |
@@ -115,6 +115,11 @@ each condition's mean rating with a bootstrap interval. Report ratings only with
 their kappa.
 
 ## Provenance
+
+The ARC-Easy cache stores the revision returned with the downloaded rows.
+Cache hits require no Hub lookup. Older caches still work with `dataset_sha`
+set to `null` because their original revision is unknown. The result records
+`sample_sha256` over the sampled IDs, questions, choices and answer positions.
 
 Each result records the code commit and whether the tree was dirty, the spec's
 hash, the model alias, path and resolved revision, the chat template's hash, the
