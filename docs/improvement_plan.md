@@ -5,8 +5,7 @@
 [Workspace roadmap](global_workspace_improvement_plan.md)
 
 Status: all phases (0–5) delivered by 2026-09-30. The repository license is
-decided (Apache 2.0); the corpus provenance half of owner decision 1 remains
-open. Reviewed at commit
+decided (Apache 2.0); the corpus file stays as it is (owner decision 1). Reviewed at commit
 `8be027d`. Paths and line numbers in the findings refer to that commit; Phase 1
 moved `src/` to `machine_poi/`.
 
@@ -283,9 +282,9 @@ staged enforcement) stay in the [containment plan](rogue_agent_containment_plan.
 ## Decisions needed from the owner
 
 1. **License and corpus provenance (E6).** License decided (2026-09-30): Apache
-   License 2.0, in `LICENSE` and `NOTICE`, declared in `pyproject.toml`. Still
-   open: record the source, edition and terms of `al-quran.txt` (plus a
-   checksum) in `NOTICE`; the Apache license does not cover it until then.
+   License 2.0, in `LICENSE` and `NOTICE`, declared in `pyproject.toml`. The
+   source and terms of `al-quran.txt` are now in `NOTICE`. Decided
+   (2026-12-25): keep the current file, although it is not a verbatim copy.
 2. **Neutral Arabic control corpus (M3).** Decided: original sentences written
    for the project (no third-party license); a native-speaker review is pending.
 3. **Package rename (E1).** Decided: `machine_poi`, clean break, no `src` alias.

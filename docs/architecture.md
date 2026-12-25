@@ -52,11 +52,14 @@ The separation between model-generated proposals and host-controlled authority i
    remains the adapter's responsibility.
 3. The gateway checks identity, run/ancestor state, expiry, policy, tool scope,
    resources, destinations, data classes, attempts, replay and budgets under a
-   lock. A hard violation stops the authenticated run and descendants. A wrong
+   lock. A malformed request (unregistered tool or arguments that fail the schema)
+   is refused but leaves the run active. A hard violation stops the authenticated run and descendants. A wrong
    caller cannot stop another principal's run.
 4. A sensitive in-scope action becomes a stored `PendingReview` and pauses the
    run. The operator sees its exact arguments and resolved scope. Approval checks
    its hash, expiry and current binding; it cannot substitute a new action body.
+   The operator can also decline it, and an unanswered review lapses; either way
+   the action never executes and the run continues.
 5. Before dispatch, the gateway logs the decision and reserves conservative
    action/cost/token amounts against the run and every ancestor. It re-resolves
    scope and checks authorization again after queueing, before adapter entry.
@@ -82,7 +85,7 @@ not a signed authorization token for a remote service.
 
 `observe` only records an allowed host signal and can move RUNNING to OBSERVE.
 There is no automatic drift classifier or escalation threshold. A review decision
-causes PAUSED; policy violations or the host kill switch cause STOPPED.
+causes PAUSED, and a run with a recorded signal returns to OBSERVE afterwards; policy violations or the host kill switch cause STOPPED.
 
 One gateway owns one event loop and in-memory run/replay/budget state. It uses a
 lock for atomic accounting and tracks tasks and cancellation contexts. Stopping

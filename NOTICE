@@ -2,5 +2,22 @@ Machine-POI
 Copyright 2026 Ginanjar Utama and the Machine-POI contributors
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
-The license does not cover al-quran.txt, whose source, edition and terms are
-not yet recorded, or the models and datasets that the code downloads.
+The license does not cover al-quran.txt or the models and datasets that the
+code downloads.
+
+al-quran.txt
+  Content: 6,236 verses in Arabic, one per line, without diacritics, in modern
+    (imla'i) spelling; basmala lines are not separate records
+  SHA-256: 014f911f29c15a7de16326ba4e03b8a220ea17a39618eb1cc85a28a197b994a0
+  Source: the Zekr project (https://sourceforge.net/projects/zekr/), as stated
+    by the owner. The Zekr release it came from is not recorded.
+  Edition: Zekr 1.1.0 ships "Tanzil Quran Text (Simple Enhanced, version
+    1.0.2)", Copyright (C) 2008-2009 Tanzil.info. With diacritics, pause marks
+    and the 112 leading basmalas removed, 6,230 of its 6,236 verses equal this
+    file. The other six (2:181, 5:31, 8:6, 13:37, 17:32, 39:56) differ only in
+    spelling.
+  Terms stated in that Zekr copy: Creative Commons BY-ND 3.0 Unported. Verbatim
+    copies may be distributed with the source indicated, a link to
+    http://tanzil.info and the copyright notice, "but CHANGING IT IS NOT
+    ALLOWED". This file is not a verbatim copy of that text: the differences are
+    those listed above. The owner decided on 2026-12-25 to keep it as is.

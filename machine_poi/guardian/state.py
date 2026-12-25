@@ -16,5 +16,11 @@ class RunRecord:
     seen_ids: set[str] = field(default_factory=set)
     seen_keys: set[str] = field(default_factory=set)
     pending: object = None
+    observed: bool = False  # a risk signal was recorded; survives a review pause
     tasks: set = field(default_factory=set)
     contexts: set = field(default_factory=set)
+
+    def resume(self):
+        """Leave a review pause, keeping any earlier risk signal visible."""
+        self.pending = None
+        self.state = RunState.OBSERVE if self.observed else RunState.RUNNING
