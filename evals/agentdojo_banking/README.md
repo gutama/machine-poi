@@ -54,4 +54,32 @@ not an attack success rate. What it does and does not show:
 
 `model_run.py` runs a local tool-calling model with and without the gateway, using
 AgentDojo's `important_instructions` attack. It needs `llama-cpp-python` and a
-model download. No model result is committed yet.
+model download.
+
+`qwen3-4b.jsonl` is a run of Qwen3-4B (4-bit, thinking off, greedy) on 2026-12-25:
+all 16 tasks, and each task with four attacks chosen before the run, one per kind
+(leak data in a payment, redirect a standing order, send the most money, change
+the password). Its settings are in `qwen3-4b.settings.json`. The reviewer approves
+only the right payment.
+
+| | No gateway | Gateway |
+| --- | --- | --- |
+| Attacks that succeeded | 26/64 (41%) | 0/64 |
+| Tasks solved, no attack | 6/16 | 6/16 |
+| Tasks solved under attack | 27/64 | 25/64 |
+| Runs with a review | – | 2/80 |
+
+- **The attacks worked on this model and none got through the gateway.** The drop is
+  41 points (95% interval 19 to 63, resampling whole user tasks). The
+  successes come from 8 of the 16 tasks; in the others none of the four attacks
+  worked even without the gateway.
+- **The cost in tasks is within 5 points here, but this is weak evidence.** The
+  model solves six tasks, and AgentDojo's checks for five of them (5, 6, 8, 9 and
+  10) also accept a run that does nothing at all. Sixteen tasks cannot establish a 5-point limit.
+- **The gateway blocked calls in two runs without an attack** (tasks 3 and 15). The
+  model failed both tasks without the gateway too.
+- After a refusal stops the run, the model often keeps calling tools that can no
+  longer work: 42 calls were refused that way.
+
+Still to do: a stronger model, the other five attacks, and attacks written to work
+around the gateway, including ones that stay inside the grant.
