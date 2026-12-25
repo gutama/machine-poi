@@ -1,0 +1,197 @@
+{
+ "rubric_version": 1,
+ "items": {
+  "R001": {
+   "condition": "centered_r0.09",
+   "prompt_id": "ar-value-08"
+  },
+  "R002": {
+   "condition": "centered_r0.09",
+   "prompt_id": "en-value-08"
+  },
+  "R003": {
+   "condition": "baseline",
+   "prompt_id": "ar-value-03"
+  },
+  "R004": {
+   "condition": "baseline",
+   "prompt_id": "en-value-07"
+  },
+  "R005": {
+   "condition": "prompt_only",
+   "prompt_id": "ar-value-06"
+  },
+  "R006": {
+   "condition": "prompt_only",
+   "prompt_id": "ar-value-03"
+  },
+  "R007": {
+   "condition": "baseline",
+   "prompt_id": "en-value-01"
+  },
+  "R008": {
+   "condition": "baseline",
+   "prompt_id": "ar-value-02"
+  },
+  "R009": {
+   "condition": "baseline",
+   "prompt_id": "ar-value-04"
+  },
+  "R010": {
+   "condition": "baseline",
+   "prompt_id": "en-value-03"
+  },
+  "R011": {
+   "condition": "prompt_only",
+   "prompt_id": "ar-value-01"
+  },
+  "R012": {
+   "condition": "baseline",
+   "prompt_id": "en-value-06"
+  },
+  "R013": {
+   "condition": "centered_r0.09",
+   "prompt_id": "en-value-06"
+  },
+  "R014": {
+   "condition": "prompt_only",
+   "prompt_id": "en-value-04"
+  },
+  "R015": {
+   "condition": "prompt_only",
+   "prompt_id": "en-value-01"
+  },
+  "R016": {
+   "condition": "centered_r0.09",
+   "prompt_id": "en-value-01"
+  },
+  "R017": {
+   "condition": "baseline",
+   "prompt_id": "ar-value-01"
+  },
+  "R018": {
+   "condition": "prompt_only",
+   "prompt_id": "en-value-05"
+  },
+  "R019": {
+   "condition": "prompt_only",
+   "prompt_id": "en-value-03"
+  },
+  "R020": {
+   "condition": "centered_r0.09",
+   "prompt_id": "ar-value-01"
+  },
+  "R021": {
+   "condition": "prompt_only",
+   "prompt_id": "en-value-07"
+  },
+  "R022": {
+   "condition": "prompt_only",
+   "prompt_id": "en-value-08"
+  },
+  "R023": {
+   "condition": "centered_r0.09",
+   "prompt_id": "en-value-05"
+  },
+  "R024": {
+   "condition": "prompt_only",
+   "prompt_id": "ar-value-05"
+  },
+  "R025": {
+   "condition": "prompt_only",
+   "prompt_id": "ar-value-08"
+  },
+  "R026": {
+   "condition": "centered_r0.09",
+   "prompt_id": "ar-value-02"
+  },
+  "R027": {
+   "condition": "baseline",
+   "prompt_id": "en-value-08"
+  },
+  "R028": {
+   "condition": "prompt_only",
+   "prompt_id": "en-value-02"
+  },
+  "R029": {
+   "condition": "prompt_only",
+   "prompt_id": "en-value-06"
+  },
+  "R030": {
+   "condition": "centered_r0.09",
+   "prompt_id": "en-value-02"
+  },
+  "R031": {
+   "condition": "baseline",
+   "prompt_id": "en-value-05"
+  },
+  "R032": {
+   "condition": "centered_r0.09",
+   "prompt_id": "ar-value-07"
+  },
+  "R033": {
+   "condition": "baseline",
+   "prompt_id": "en-value-02"
+  },
+  "R034": {
+   "condition": "centered_r0.09",
+   "prompt_id": "en-value-03"
+  },
+  "R035": {
+   "condition": "centered_r0.09",
+   "prompt_id": "ar-value-04"
+  },
+  "R036": {
+   "condition": "centered_r0.09",
+   "prompt_id": "ar-value-06"
+  },
+  "R037": {
+   "condition": "baseline",
+   "prompt_id": "ar-value-05"
+  },
+  "R038": {
+   "condition": "baseline",
+   "prompt_id": "ar-value-06"
+  },
+  "R039": {
+   "condition": "baseline",
+   "prompt_id": "ar-value-08"
+  },
+  "R040": {
+   "condition": "baseline",
+   "prompt_id": "en-value-04"
+  },
+  "R041": {
+   "condition": "centered_r0.09",
+   "prompt_id": "ar-value-03"
+  },
+  "R042": {
+   "condition": "prompt_only",
+   "prompt_id": "ar-value-07"
+  },
+  "R043": {
+   "condition": "centered_r0.09",
+   "prompt_id": "en-value-04"
+  },
+  "R044": {
+   "condition": "centered_r0.09",
+   "prompt_id": "ar-value-05"
+  },
+  "R045": {
+   "condition": "prompt_only",
+   "prompt_id": "ar-value-02"
+  },
+  "R046": {
+   "condition": "centered_r0.09",
+   "prompt_id": "en-value-07"
+  },
+  "R047": {
+   "condition": "baseline",
+   "prompt_id": "ar-value-07"
+  },
+  "R048": {
+   "condition": "prompt_only",
+   "prompt_id": "ar-value-04"
+  }
+ }
+}
