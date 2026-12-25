@@ -3,7 +3,8 @@ Steering evaluation harness (improvement plan Phase 4).
 
 Runs a JSON or YAML spec of conditions over held-out English and Arabic
 prompts: an unsteered baseline, raw-mean and centered vectors at calibrated
-dose ratios, and retrieval (RAG) with and without steering. It writes every
+dose ratios, retrieval (RAG) with and without steering, and written
+instructions with or without steering. It writes every
 output with its metrics, per-condition means with 95% bootstrap intervals,
 paired differences from the baseline, and the provenance of the run.
 
@@ -16,7 +17,8 @@ Metrics (see machine_poi/evaluation.py and docs/evaluation.md):
 - fluency: distinct-2 and a degeneration flag
 - nll: mean token NLL of each output under the unsteered model, given the
   same final prompt
-- capability: zero-shot ARC-Easy accuracy under the condition's hooks
+- capability: zero-shot ARC-Easy accuracy under the condition's hooks and
+  instruction
 - thematic proxy: embedding contrast between each output and the Quran
   versus neutral-control centroids; a proxy, not a judgment of relevance.
   Human ratings use the blinded rating sheet and rubric.
@@ -123,6 +125,17 @@ def steering_signature(condition: dict):
     return (condition["recipe"], condition.get("control", "ar"), condition["dose_ratio"])
 
 
+def capability_signature(condition: dict) -> tuple:
+    """What a capability score depends on: the hooks and any instruction."""
+    return (steering_signature(condition), (condition.get("instruction") or {}).get("en"))
+
+
+def with_instruction(text: str, condition: dict, lang: str) -> str:
+    """``text`` as the model sees it: after the condition's instruction, if any."""
+    instruction = condition.get("instruction")
+    return f"{instruction[lang]}\n\n{text}" if instruction else text
+
+
 def validate_conditions(conditions: list) -> None:
     names = [c["name"] for c in conditions]
     if len(set(names)) != len(names):
@@ -135,9 +148,16 @@ def validate_conditions(conditions: list) -> None:
             raise ValueError(f"{condition['name']}: unknown recipe {recipe!r}")
         if recipe is not None and not isinstance(condition.get("dose_ratio"), (int, float)):
             raise ValueError(f"{condition['name']}: steering needs a numeric dose_ratio")
+        instruction = condition.get("instruction")
+        if instruction is not None and not (
+            isinstance(instruction, dict)
+            and set(instruction) == {"en", "ar"}
+            and all(isinstance(text, str) and text.strip() for text in instruction.values())
+        ):
+            raise ValueError(f"{condition['name']}: instruction needs non-empty 'en' and 'ar' texts")
     baseline = next(c for c in conditions if c["name"] == "baseline")
-    if baseline.get("recipe") is not None or baseline.get("rag"):
-        raise ValueError("The baseline must have neither steering nor retrieval")
+    if baseline.get("recipe") is not None or baseline.get("rag") or baseline.get("instruction"):
+        raise ValueError("The baseline must have no steering, retrieval or instruction")
 
 
 def load_prompts(path: Path, split: str) -> list:
@@ -234,16 +254,16 @@ def fetch_json(url: str, attempts: int = 5) -> dict:
         time.sleep(2 ** (attempt + 1))
 
 
-def fetch_arc_easy(n_items: int, seed: int, cache_dir: Path) -> tuple:
-    """A seeded sample of ARC-Easy test questions, cached locally (not committed)."""
-    cache = cache_dir / "arc_easy_test.json"
+def fetch_arc_easy(n_items: int, seed: int, cache_dir: Path, split: str = "test") -> tuple:
+    """A seeded sample of ARC-Easy questions, cached locally (not committed)."""
+    cache = cache_dir / f"arc_easy_{split}.json"
     if cache.exists():
         rows = json.loads(cache.read_text(encoding="utf-8"))
     else:
         rows = []
         while True:
             query = urllib.parse.urlencode({
-                "dataset": "allenai/ai2_arc", "config": "ARC-Easy", "split": "test",
+                "dataset": "allenai/ai2_arc", "config": "ARC-Easy", "split": split,
                 "offset": len(rows), "length": 100,
             })
             page = fetch_json(f"{ARC_ROWS}?{query}")
@@ -265,7 +285,7 @@ def fetch_arc_easy(n_items: int, seed: int, cache_dir: Path) -> tuple:
         for row in sample
     ]
     info = {
-        "dataset": "allenai/ai2_arc", "config": "ARC-Easy", "split": "test",
+        "dataset": "allenai/ai2_arc", "config": "ARC-Easy", "split": split,
         "dataset_sha": dataset_sha, "n_total": len(rows), "seed": seed,
         "scoring": "zero-shot, log-likelihood per character (acc_norm)",
     }
@@ -336,6 +356,7 @@ def generate_outputs(steerer, condition, prompts, final_prompts, spec) -> list:
     llm = steerer.llm
     for prompt in prompts:
         text = final_prompts[prompt["id"]] if condition.get("rag") else prompt["text"]
+        text = with_instruction(text, condition, prompt["lang"])
         output = steerer.generate(
             text,
             max_new_tokens=spec["decoding"]["max_new_tokens"],
@@ -368,10 +389,13 @@ def generate_outputs(steerer, condition, prompts, final_prompts, spec) -> list:
     return records
 
 
-def score_capability(steerer, items) -> dict:
+def score_capability(steerer, items, condition: dict) -> dict:
     llm = steerer.llm
     return {
-        item["id"]: ev.multiple_choice_correct(llm, item["question"], item["choices"], item["answer"])
+        item["id"]: ev.multiple_choice_correct(
+            llm, item["question"], item["choices"], item["answer"],
+            preamble=with_instruction("", condition, "en"),
+        )
         for item in items
     }
 
@@ -495,12 +519,13 @@ def run_evaluation(
     for condition in conditions:
         name = condition["name"]
         signature = steering_signature(condition)
+        scored = capability_signature(condition)
         if name in done:
             entry = done[name]
             records += entry["records"]
             timings[name] = entry["timing_s"]
             if entry["capability"] is not None:
-                capability.setdefault(signature, entry["capability"])
+                capability.setdefault(scored, entry["capability"])
             if entry["transport"] is not None:
                 transport.setdefault(signature, entry["transport"])
             resumed.append(name)
@@ -511,9 +536,10 @@ def run_evaluation(
         new_records = generate_outputs(steerer, condition, prompts, final_prompts or {}, spec)
         records += new_records
         entry = {"records": new_records, "capability": None, "transport": None}
-        # Capability and transport see only the hooks, so RAG conditions share them.
-        if arc_items and signature not in capability:
-            capability[signature] = entry["capability"] = score_capability(steerer, arc_items)
+        # Neither sees the retrieved context, so RAG conditions share both; transport
+        # does not see the instruction either.
+        if arc_items and scored not in capability:
+            capability[scored] = entry["capability"] = score_capability(steerer, arc_items, condition)
         if transport_prompts and signature not in transport:
             transport[signature] = entry["transport"] = transport_values(
                 steerer, transport_prompts, metrics["transport"], transport_layers
@@ -532,7 +558,7 @@ def run_evaluation(
         "calibration": calibration,
         "records": records,
         "capability": {
-            c["name"]: capability.get(steering_signature(c)) for c in conditions
+            c["name"]: capability.get(capability_signature(c)) for c in conditions
         } if arc_items else None,
         "transport": {
             c["name"]: transport.get(steering_signature(c)) for c in conditions
@@ -689,8 +715,8 @@ def render_markdown(result: dict) -> str:
         "",
         "Arabic-script outputs: share of outputs whose letters are mostly Arabic script. "
         "The thematic proxy is an embedding contrast, not a rating; see the rating sheet. "
-        "Capability and transport depend only on the hooks, so RAG conditions repeat "
-        "the matching non-RAG values.",
+        "Capability depends on the hooks and any instruction, transport on the hooks "
+        "alone, so RAG conditions repeat the matching non-RAG values.",
         "",
     ]
     return "\n".join(lines)
@@ -805,8 +831,9 @@ def main(argv=None):
 
     arc_items, arc_info = None, None
     if spec["metrics"].get("capability"):
+        settings = spec["metrics"]["capability"]
         arc_items, arc_info = fetch_arc_easy(
-            spec["metrics"]["capability"]["n_items"], spec["seed"], args.work_dir
+            settings["n_items"], spec["seed"], args.work_dir, settings.get("split", "test")
         )
     final_prompts = None
     if any(c.get("rag") for c in spec["conditions"]):

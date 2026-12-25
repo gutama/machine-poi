@@ -172,13 +172,16 @@ def mean_token_nll(llm, context: str, continuation: str, add_special_tokens: boo
     return -total / count if count else float("nan")
 
 
-def multiple_choice_correct(llm, question: str, choices: Sequence[str], answer: int) -> int:
+def multiple_choice_correct(
+    llm, question: str, choices: Sequence[str], answer: int, preamble: str = ""
+) -> int:
     """1 if the length-normalized log-likelihood picks the right choice, else 0.
 
     Zero-shot "Question: ...\\nAnswer: <choice>" scoring under the current
     hooks, normalized by the choice's character length (lm-eval "acc_norm").
+    ``preamble`` is placed before the question unchanged.
     """
-    context = f"Question: {question}\nAnswer:"
+    context = f"{preamble}Question: {question}\nAnswer:"
     scores = []
     for choice in choices:
         total, _ = llm.continuation_logprob(context, f" {choice}", add_special_tokens=True)
