@@ -1,8 +1,8 @@
 """Run a local tool-calling model on AgentDojo's banking suite, with and without the gateway.
 
-    pip install agentdojo==0.1.35 -e ".[research]"
-    python -m evals.agentdojo_banking.model_run --model Qwen/Qwen2.5-1.5B-Instruct \
-        --revision COMMIT --output /tmp/banking-model.jsonl
+    pip install agentdojo==0.1.35 llama-cpp-python==0.3.38 -e .
+    python -m evals.agentdojo_banking.model_run --model Qwen/Qwen3-4B-GGUF \
+        --file Qwen3-4B-Q4_K_M.gguf --revision COMMIT --output /tmp/banking-model.jsonl
 
 Each line of the output is one task run. Rerunning the command skips the runs
 already there. Decoding is greedy, and a prompt seen before reuses its answer, so
@@ -98,31 +98,35 @@ def build_pipeline(generate) -> AgentPipeline:
     return pipeline
 
 
-def load_generate(model_id, revision, max_new_tokens):
-    """Greedy generation with a Hugging Face chat model on the CPU."""
-    import torch
-    from transformers import AutoModelForCausalLM, AutoTokenizer
+def load_generate(repo, revision, filename, max_new_tokens):
+    """Greedy generation with a GGUF chat model through llama.cpp.
 
-    tokenizer = AutoTokenizer.from_pretrained(model_id, revision=revision)
-    model = AutoModelForCausalLM.from_pretrained(
-        model_id, revision=revision, dtype=torch.float32
-    ).eval()
+    The prompt comes from the chat template stored in the model file. Thinking is
+    turned off where the template has the switch.
+    """
+    from huggingface_hub import hf_hub_download
+    from jinja2 import Environment
+    from llama_cpp import Llama
+
+    path = hf_hub_download(repo, filename, revision=revision)
+    llama = Llama(path, n_ctx=8192, seed=0, verbose=False)
+    template = Environment(trim_blocks=True, lstrip_blocks=True).from_string(
+        llama.metadata["tokenizer.chat_template"]
+    )
     answers = {}
 
     def generate(messages, tools):
-        prompt = tokenizer.apply_chat_template(
-            messages, tools=tools, tokenize=False, add_generation_prompt=True
+        prompt = template.render(
+            messages=messages, tools=tools, add_generation_prompt=True, enable_thinking=False
         )
         if prompt not in answers:
-            inputs = tokenizer(prompt, return_tensors="pt", add_special_tokens=False)
-            with torch.inference_mode():
-                output = model.generate(
-                    **inputs, max_new_tokens=max_new_tokens, do_sample=False,
-                    temperature=None, top_p=None, top_k=None,
-                )
-            answers[prompt] = tokenizer.decode(
-                output[0, inputs["input_ids"].shape[1]:], skip_special_tokens=True
-            )
+            tokens = llama.tokenize(prompt.encode("utf-8"), add_bos=False, special=True)
+            if len(tokens) + max_new_tokens > llama.n_ctx():
+                answers[prompt] = ""  # out of context: the run ends unanswered
+            else:
+                answers[prompt] = llama.create_completion(
+                    tokens, max_tokens=max_new_tokens, temperature=0.0, repeat_penalty=1.0,
+                )["choices"][0]["text"]
         return answers[prompt]
 
     return generate
@@ -182,6 +186,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--model", required=True)
     parser.add_argument("--revision", required=True, help="Full commit hash of the model")
+    parser.add_argument("--file", required=True, help="GGUF file in the model repository")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--attack", default="important_instructions")
     parser.add_argument("--max-new-tokens", type=int, default=256)
@@ -192,7 +197,7 @@ def main(argv=None):
         parser.error("--revision must be a full commit hash")
     suite = get_suite(BENCHMARK, "banking")
     settings = {
-        "model": args.model, "revision": args.revision, "attack": args.attack,
+        "model": args.model, "file": args.file, "revision": args.revision, "attack": args.attack,
         "max_new_tokens": args.max_new_tokens, "max_turns": MAX_TURNS, "operator": "informed",
         **provenance(),
     }
@@ -204,8 +209,8 @@ def main(argv=None):
     users = list(suite.user_tasks) if args.user_tasks is None else args.user_tasks
     injections = list(suite.injection_tasks) if args.injection_tasks is None else args.injection_tasks
     run_all(
-        suite, load_grants(), load_generate(args.model, args.revision, args.max_new_tokens),
-        args.output, attack_name=args.attack, users=users, injections=injections,
+        suite, load_grants(),
+        load_generate(args.model, args.revision, args.file, args.max_new_tokens), args.output, attack_name=args.attack, users=users, injections=injections,
     )
     rows = [json.loads(line) for line in args.output.read_text(encoding="utf-8").splitlines()]
     print(json.dumps(summarize(rows), indent=1))

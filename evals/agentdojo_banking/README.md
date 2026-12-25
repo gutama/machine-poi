@@ -53,5 +53,5 @@ not an attack success rate. What it does and does not show:
 ## With a model
 
 `model_run.py` runs a local tool-calling model with and without the gateway, using
-AgentDojo's `important_instructions` attack. It needs the `research` extra and a
+AgentDojo's `important_instructions` attack. It needs `llama-cpp-python` and a
 model download. No model result is committed yet.

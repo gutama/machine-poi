@@ -73,6 +73,10 @@ its cost only if it does better than that. Run it in two steps:
    dose on a tie). Report it once, next to the baseline and the instruction, on
    the `test` split.
 
+The rule picked 0.09 (ARC-Easy −4.7 points, no degenerate outputs, highest proxy;
+see `experiments/results/qwen2.5-0.5b_dose_dev.md`), and
+`experiments/specs/qwen2.5-0.5b_dose_test.json` is the step 2 run.
+
 If no dose qualifies, that is the result. Steering passes only if two raters
 score it above the instruction for relevance and it loses at most 5 points. The
 Arabic instruction awaits the same native-speaker review as the prompts.
