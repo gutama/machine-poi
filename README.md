@@ -203,5 +203,5 @@ The license does not cover third-party material:
 
 - `al-quran.txt` is third-party text. It comes from the Zekr project, whose
   copy of the Tanzil text allows only verbatim redistribution. This file has the
-  diacritics removed, so replacing it is under consideration; see [NOTICE](NOTICE).
+  diacritics removed; see [NOTICE](NOTICE) for the source, differences and terms.
 - Models, datasets and benchmarks that the code downloads keep their own terms.
