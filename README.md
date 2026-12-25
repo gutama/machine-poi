@@ -201,6 +201,7 @@ Machine-POI is licensed under the [Apache License 2.0](LICENSE); see
 
 The license does not cover third-party material:
 
-- `al-quran.txt` is third-party text. Its source, edition and terms are not yet
-  recorded; see decision 1 in the [improvement plan](docs/improvement_plan.md#decisions-needed-from-the-owner).
+- `al-quran.txt` is third-party text. It comes from the Zekr project, whose
+  copy of the Tanzil text allows only verbatim redistribution. This file has the
+  diacritics removed, so replacing it is under consideration; see [NOTICE](NOTICE).
 - Models, datasets and benchmarks that the code downloads keep their own terms.
