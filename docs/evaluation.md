@@ -45,8 +45,8 @@ A JSON or YAML file. Everything except `name` and `conditions` has a default
 | `prompts` | Prompt file and split (`test` for reported results) |
 | `decoding.max_new_tokens`, `chat_template` | Greedy decoding length; `null` applies the model's chat template when it has one |
 | `steering` | `layer_distribution`, `target_layers`, and the verse `sample_size` and `chunk_by` used to build vectors |
-| `conditions` | List of `{name, recipe, control, dose_ratio, rag}`; one must be `baseline` with no steering or retrieval |
-| `metrics` | `capability` (only `dataset: arc_easy` is supported), `transport` (prompts, `eta`, loop positions), `thematic_proxy` (verses in the centroid); `null` disables one |
+| `conditions` | List of `{name, recipe, control, dose_ratio, rag, instruction}`; one must be `baseline` with no steering, retrieval or instruction |
+| `metrics` | `capability` (only `dataset: arc_easy` is supported; `n_items`, and `split`, `test` by default), `transport` (prompts, `eta`, loop positions), `thematic_proxy` (verses in the centroid); `null` disables one |
 | `rag.use_domain_bridges` | Whether retrieval adds keyword bridge queries |
 | `rating_sheet` | Outputs per condition and prompt category for the blinded sheet |
 | `bootstrap` | Resamples for intervals and permutations for p-values |
@@ -55,7 +55,31 @@ A condition's `recipe` is `centered` or `raw_mean` (see the steering guide),
 `control` is the centering set (`ar` by default, `en` for the English
 comparison) and `dose_ratio` is the target relative perturbation. `rag: true`
 generates from the multi-resolution retrieval prompt; retrieval runs once per
-prompt, so RAG conditions share the same context.
+prompt, so RAG conditions share the same context. `instruction` is an
+`{"en": ..., "ar": ...}` pair placed before the prompt in the prompt's language.
+
+## Steering against a written instruction
+
+A condition with an `instruction` and no `recipe` is the prompt-only comparison:
+the model is asked in words for what steering is meant to add. Steering is worth
+its cost only if it does better than that. Run it in two steps:
+
+1. Run `experiments/specs/qwen2.5-0.5b_dose_dev.json`. It compares the
+   instruction with centered doses 0.06 to 0.09 on the `dev` prompts and 300
+   ARC-Easy *validation* questions, so neither the test prompts nor the test
+   questions are used to choose.
+2. Among doses that lose at most 5 points of ARC-Easy accuracy and add no
+   degenerate outputs, take the one with the highest thematic proxy (the smaller
+   dose on a tie). Report it once, next to the baseline and the instruction, on
+   the `test` split.
+
+The rule picked 0.09 (ARC-Easy −4.7 points, no degenerate outputs, highest proxy;
+see `experiments/results/qwen2.5-0.5b_dose_dev.md`), and
+`experiments/specs/qwen2.5-0.5b_dose_test.json` is the step 2 run.
+
+If no dose qualifies, that is the result. Steering passes only if two raters
+score it above the instruction for relevance and it loses at most 5 points. The
+Arabic instruction awaits the same native-speaker review as the prompts.
 
 ## Prompts and held-out data
 
@@ -79,15 +103,16 @@ this check.
 | Degenerate outputs | Fewer than 5 words, distinct-2 below 0.5, or a 1–4 character unit containing a letter or combining mark repeated 8+ times in a row | A lower bound: catches loops and empty answers, not gibberish without a loop |
 | Distinct-2 | Unique word bigrams over all bigrams | Longer fluent text scores lower |
 | ΔNLL | Mean token negative log-likelihood of the output under the unsteered model, given the same final prompt, minus the baseline's | Rises for any departure from the model's own style, not only for errors |
-| ARC-Easy accuracy | Zero-shot multiple choice under the condition's hooks, scored by log-likelihood per character (lm-eval `acc_norm`) on a seeded sample of the test set | Items are not committed; the result records their IDs and the dataset revision |
+| ARC-Easy accuracy | Zero-shot multiple choice under the condition's hooks and after its English instruction, if any, scored by log-likelihood per character (lm-eval `acc_norm`) on a seeded sample of the test set | Items are not committed; the result records their IDs and the dataset revision |
 | Thematic proxy | Cosine of the output's embedding to a centroid of sampled verses, minus its cosine to the neutral-control centroid | An embedding proxy; it also rewards Arabic script and religious vocabulary |
 | Δρ, Δholonomy (legacy names) | Constructed generator commutator ratio and three-rotation product angle on English prompts, averaged over the steered layer band, paired with baseline | No closed edge loop or derived curvature two-form; coordinate dependent; not a behavioral measure |
 | Dose ratio | Peak achieved ratio across steered layers, and achieved over target per layer | Varies with the prompt; the target is calibrated on neutral sentences |
 
 Intervals are 95% percentile bootstraps over prompts (or ARC items). Differences
 from the baseline are paired by prompt, with a sign-permutation p-value in the
-JSON. Capability and transport depend only on the hooks, so a RAG condition
-repeats the numbers of the matching non-RAG condition.
+JSON. Neither capability nor transport sees the retrieved context, so a RAG
+condition repeats the numbers of the matching non-RAG condition. Transport does not
+see an instruction either.
 
 ## Human ratings of thematic relevance
 

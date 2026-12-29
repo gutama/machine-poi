@@ -155,6 +155,40 @@ def test_interrupted_runs_resume_from_the_checkpoint(harness, steerer, tmp_path)
         harness.run_evaluation(steerer, spec, PROMPTS, **other)
 
 
+INSTRUCTION = {"en": "the mercy", "ar": "الرحمة"}
+
+
+def test_instructions_change_prompts_and_capability_but_not_transport(harness, steerer):
+    spec = make_spec(harness, conditions=[
+        {"name": "baseline"}, {"name": "prompt_only", "instruction": INSTRUCTION},
+    ])
+    scored = []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(harness.ev, "multiple_choice_correct",
+                      lambda *args, preamble: scored.append(preamble) or 1)
+        results = harness.run_evaluation(
+            steerer, spec, PROMPTS, arc_items=ARC, embed=embed, log=lambda *_: None
+        )
+    assert scored == ["", "", "the mercy\n\n", "the mercy\n\n"]
+    hashes = {
+        r["prompt_id"]: r["final_prompt_sha256"]
+        for r in results["records"] if r["condition"] == "prompt_only"
+    }
+    for prompt in PROMPTS:
+        text = f"{INSTRUCTION[prompt['lang']]}\n\n{prompt['text']}"
+        assert hashes[prompt["id"]] == hashlib.sha256(text.encode()).hexdigest()
+    assert results["transport"]["prompt_only"] == results["transport"]["baseline"]
+    assert not any(r["dose_ratio_peak"] for r in results["records"])
+
+
+def test_committed_specs_are_valid(harness):
+    for path in sorted((EXPERIMENTS / "specs").glob("*.json")):
+        harness.load_spec(path)
+    dev = harness.load_spec(EXPERIMENTS / "specs" / "qwen2.5-0.5b_dose_dev.json")
+    assert dev["prompts"]["split"] == "dev"  # doses are never chosen on test data
+    assert dev["metrics"]["capability"]["split"] == "validation"
+
+
 def test_transport_prompts_rotate_through_categories(harness):
     prompts = [
         {"id": f"{category}-{i}", "category": category}
@@ -254,8 +288,12 @@ def test_specs_are_validated(harness, tmp_path):
         harness.validate_conditions([{"name": "centered", "recipe": "centered", "dose_ratio": 0.1}])
     with pytest.raises(ValueError, match="dose_ratio"):
         harness.validate_conditions([{"name": "baseline"}, {"name": "x", "recipe": "centered"}])
-    with pytest.raises(ValueError, match="neither"):
+    with pytest.raises(ValueError, match="no steering, retrieval"):
         harness.validate_conditions([{"name": "baseline", "rag": True}])
+    with pytest.raises(ValueError, match="instruction"):
+        harness.validate_conditions([{"name": "baseline", "instruction": INSTRUCTION}])
+    with pytest.raises(ValueError, match="'en' and 'ar'"):
+        harness.validate_conditions([{"name": "baseline"}, {"name": "x", "instruction": {"en": "a"}}])
     spec = tmp_path / "spec.json"
     spec.write_text(json.dumps({"name": "bad name!", "conditions": [{"name": "baseline"}]}))
     with pytest.raises(ValueError, match="name"):
