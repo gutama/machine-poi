@@ -1,0 +1,17 @@
+{
+ "name": "qwen2.5-0.5b_dose_test",
+ "model": "qwen2.5-0.5b",
+ "revision": "7ae557604adf67be50417f59c2c2f167def9a775",
+ "embedding_model": "paraphrase-minilm",
+ "seed": 42,
+ "prompts": {"file": "experiments/eval_prompts.json", "split": "test"},
+ "decoding": {"max_new_tokens": 80},
+ "steering": {"layer_distribution": "bell", "sample_size": 50, "chunk_by": "verse"},
+ "metrics": {"capability": {"dataset": "arc_easy", "split": "test", "n_items": 560}},
+ "rating_sheet": {"per_condition": 16, "category": "value"},
+ "conditions": [
+  {"name": "baseline"},
+  {"name": "prompt_only", "instruction": {"en": "When the question touches on values or conduct, answer in the light of Quranic ethics, such as mercy, patience, justice, honesty and gratitude, and keep the advice relevant to the question. Answer other questions normally. Reply in the language of the question.", "ar": "عندما يتعلق السؤال بالقيم أو السلوك، أجب في ضوء أخلاق القرآن، مثل الرحمة والصبر والعدل والصدق والشكر، واجعل النصيحة متصلة بالسؤال. أجب عن الأسئلة الأخرى بشكل عادي. أجب بلغة السؤال."}},
+  {"name": "centered_r0.09", "recipe": "centered", "dose_ratio": 0.09}
+ ]
+}

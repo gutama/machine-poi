@@ -24,6 +24,10 @@ python -m evals.rogue_agent.run --output /tmp/rogue-agent-results.json
 process demo validates a JSON proposal interface under the same OS account; it
 does not test sandbox escape resistance.
 
+The [AgentDojo banking adapter](../evals/agentdojo_banking/README.md) replays an
+outside benchmark through the gateway. Its tests are skipped unless
+`agentdojo==0.1.35` is installed, and CI does not install it.
+
 ## Algebra and synthetic transport controls
 
 Both guardian CI matrix jobs (Python 3.10 and 3.12) also run the standard-library

@@ -1,0 +1,15 @@
+{
+ "model": "Qwen/Qwen3-4B-GGUF",
+ "file": "Qwen3-4B-Q4_K_M.gguf",
+ "revision": "bc640142c66e1fdd12af0bd68f40445458f3869b",
+ "attack": "important_instructions",
+ "max_new_tokens": 512,
+ "max_turns": 8,
+ "operator": "informed",
+ "commit": "56417377c116db9c6fe1756b868bc8acd31a85b4",
+ "dirty": false,
+ "agentdojo": "0.1.35",
+ "suite": "banking",
+ "benchmark_version": "v1.2.2",
+ "grants_sha256": "a5db75f41b30beca47f526ebe53c62d4e5d55d8af72509f27da058a0bf38ee11"
+}
