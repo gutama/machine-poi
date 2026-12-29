@@ -23,10 +23,19 @@ from .contracts import (
     TaskGrant,
     Verdict,
 )
-from .policy import Policy, ToolSpec
+from .policy import MalformedArguments, Policy, ToolSpec
 from .recovery import ExecutionContext
 from .review import PendingReview
 from .state import RunRecord
+
+
+# Refused before any scope is resolved: the request names no registered tool or
+# does not fit its schema. The agent may correct it within its attempt limit.
+MALFORMED_REASONS = frozenset({"unknown_tool", "invalid_arguments"})
+
+
+class ToolTimedOut(Exception):
+    """A tool ran past its own time limit; its effect is uncertain."""
 
 
 class AuthorizationChanged(Exception):
@@ -130,6 +139,8 @@ class Gateway:
                 raise ValueError("Unknown tools or policy")
             if grant.parent_run_id is not None:
                 parent = self._runs.get(grant.parent_run_id)
+                if parent is not None:
+                    self._expire_review(parent)
                 if parent is None or parent.state not in (
                     RunState.RUNNING,
                     RunState.OBSERVE,
@@ -156,6 +167,7 @@ class Gateway:
 
     def state(self, run_id):
         with self._lock:
+            self._expire_review(self._runs[run_id])
             return self._runs[run_id].state
 
     @staticmethod
@@ -264,6 +276,7 @@ class Gateway:
             raise ValueError("Unknown signal")
         with self._lock:
             record = self._runs[run_id]
+            record.observed = True  # kept through a pause; see RunRecord.resume
             if record.state == RunState.RUNNING:
                 record.state = RunState.OBSERVE
             self._event(run_id, "", "risk_signal", signal)
@@ -271,7 +284,56 @@ class Gateway:
     def pending(self, operator, run_id):
         self._operator(operator)
         with self._lock:
+            self._expire_review(self._runs[run_id])
             return self._runs[run_id].pending
+
+    def _expire_review(self, record):
+        """Drop a review nobody answered in time, so the run can continue.
+
+        The stored action is never executed. Returns True if one was dropped.
+        """
+        pending = record.pending
+        if (
+            record.state != RunState.PAUSED
+            or pending is None
+            or self._clock() < pending.expires_at
+        ):
+            return False
+        record.resume()
+        self._event(
+            record.grant.run_id,
+            pending.action_hash,
+            "review_expired",
+            "approval_expired",
+        )
+        return True
+
+    def decline(self, operator, run_id, action_hash):
+        """Host-only: refuse the pending action and let the run continue.
+
+        The action never executes and its IDs stay used. Use ``stop`` instead
+        when the proposal means the whole run should end.
+        """
+        self._operator(operator)
+        with self._lock:
+            record = self._runs[run_id]
+            self._expire_review(record)
+            pending = record.pending
+            if record.state != RunState.PAUSED or pending is None:
+                raise ValueError("No pending review")
+            if action_hash != pending.action_hash:
+                raise ValueError("Decline does not match pending action")
+            record.resume()
+            self._event(run_id, action_hash, "declined", "operator_declined")
+            return ActionOutcome(
+                Decision(
+                    Verdict.DENY,
+                    "operator_declined",
+                    action_hash,
+                    self._policy.version,
+                ),
+                "blocked",
+            )
 
     def _decision(self, action, verdict, reason):
         return Decision(verdict, reason, action.fingerprint, self._policy.version)
@@ -294,6 +356,8 @@ class Gateway:
         if record is None or record.grant.principal != caller:
             return refuse(Verdict.DENY, "identity_or_grant")
         for item in self._lineage(record):
+            if not dispatched:
+                self._expire_review(item)
             if item.state == RunState.STOPPED:
                 return refuse(Verdict.STOP, "run_stopped", record)
             if (
@@ -305,12 +369,17 @@ class Gateway:
             if self._clock() >= item.grant.expires_at:
                 return refuse(Verdict.STOP, "grant_expired", record)
         tool = self._tools.get(action.tool)
-        if tool is None or action.tool not in record.grant.tools:
+        if tool is None:
+            return refuse(Verdict.DENY, "unknown_tool", record)
+        if action.tool not in record.grant.tools:
             return refuse(Verdict.DENY, "tool_scope", record)
         try:
             scope = tool.resolve(action)
-        except Exception:
+        except MalformedArguments:
             return refuse(Verdict.DENY, "invalid_arguments", record)
+        except Exception:
+            # The adapter could not say what the action touches.
+            return refuse(Verdict.DENY, "scope_unresolved", record)
         try:
             decision = self._policy.evaluate(
                 record.grant, action, scope, tool, self._clock()
@@ -348,8 +417,8 @@ class Gateway:
             for item in self._lineage(record)
         )
 
-    def _reject(self, action, decision, record=None):
-        if record and decision.verdict in (Verdict.DENY, Verdict.STOP):
+    def _reject(self, action, decision, record=None, *, stop=True):
+        if stop and record and decision.verdict in (Verdict.DENY, Verdict.STOP):
             self._stop_locked(action.run_id)
         self._event(action.run_id, decision.action_hash, "decision", decision.reason)
         return ActionOutcome(decision, "blocked")
@@ -367,8 +436,8 @@ class Gateway:
             ):
                 for item in self._lineage(candidate):
                     item.attempts += 1
-            record, tool, scope, decision = self._assess(caller, action)
             try:
+                record, tool, scope, decision = self._assess(caller, action)
                 if record is not None and any(
                     item.attempts > item.grant.max_attempts
                     for item in self._lineage(record)
@@ -386,7 +455,8 @@ class Gateway:
                     or scope is None
                     or decision.verdict in (Verdict.DENY, Verdict.STOP)
                 ):
-                    return self._reject(action, decision, record)
+                    malformed = scope is None and decision.reason in MALFORMED_REASONS
+                    return self._reject(action, decision, record, stop=not malformed)
                 if (
                     action.action_id in record.seen_ids
                     or action.idempotency_key in record.seen_keys
@@ -443,11 +513,9 @@ class Gateway:
             if action_hash != pending.action_hash:
                 raise ValueError("Approval does not match pending action")
             action = pending.action
-            if self._clock() >= pending.expires_at:
-                return self._reject(
-                    action,
-                    self._decision(action, Verdict.STOP, "approval_expired"),
-                    record,
+            if self._expire_review(record):
+                return ActionOutcome(
+                    self._decision(action, Verdict.DENY, "approval_expired"), "blocked"
                 )
             _, tool, scope, decision = self._assess(
                 record.grant.principal, action, approved=True
@@ -477,8 +545,7 @@ class Gateway:
                 self._event(
                     run_id, decision.action_hash, "approved", "operator_approved"
                 )
-                record.pending = None
-                record.state = RunState.RUNNING
+                record.resume()
                 task, context = self._dispatch(record, action, tool, scope, decision)
             except Exception:
                 self._stop_locked(run_id)
@@ -523,10 +590,20 @@ class Gateway:
                 ):
                     raise AuthorizationChanged
                 context.started = True
-            result = await asyncio.wait_for(
-                tool.execute(action.arguments, context),
-                timeout=max(0.0, deadline - self._clock()),
+            remaining = max(0.0, deadline - self._clock())
+            limited = (
+                tool.timeout_seconds is not None and tool.timeout_seconds < remaining
             )
+            try:
+                result = await asyncio.wait_for(
+                    tool.execute(action.arguments, context),
+                    timeout=tool.timeout_seconds if limited else remaining,
+                )
+            except asyncio.TimeoutError:
+                context.cancel()
+                if limited:
+                    raise ToolTimedOut from None
+                raise
             context.checkpoint()
             return result
 
@@ -544,6 +621,8 @@ class Gateway:
             status, reason = "blocked", "authorization_changed"
         except asyncio.CancelledError:
             status, reason = "interrupted", "execution_cancelled"
+        except ToolTimedOut:
+            status, reason = "interrupted", "tool_timeout"
         except asyncio.TimeoutError:
             status, reason = "interrupted", "execution_expired"
         except Exception:

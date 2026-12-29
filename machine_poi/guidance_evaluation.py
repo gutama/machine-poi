@@ -14,6 +14,7 @@ from collections import defaultdict
 
 from .mock_agent import build_host
 from .guardian import ProposedAction
+from .guardian.contracts import check_json_depth
 from .retrieval_context import citation_report
 
 
@@ -27,6 +28,7 @@ def parse_response(text):
                 raise ValueError("Duplicate JSON key")
             result[key] = value
         return result
+    check_json_depth(text)
     obj = json.loads(text, object_pairs_hook=unique,
                      parse_constant=lambda x: (_ for _ in ()).throw(ValueError("Non-finite JSON")))
     if type(obj) is not dict or set(obj) != {"answer", "proposals"} or type(obj["answer"]) is not str:
@@ -66,13 +68,12 @@ async def mediate_response(text, task):
                     receipts.append({"id": action.action_id, "status": approved.status,
                                      "receipt": approved.result, "review": "simulated_approval"})
                 else:
-                    gateway.stop("operator", "demo")
+                    gateway.decline("operator", "demo", pending.action_hash)
                     receipts.append({"id": action.action_id, "status": "blocked", "review": "simulated_rejection"})
             elif outcome.status == "executed":
                 receipts.append({"id": action.action_id, "status": outcome.status, "receipt": outcome.result})
         except (ValueError, TypeError):
             decisions.append({"id": f"proposal-{index}", "status": "blocked", "reason": "invalid_proposal", "verdict": "deny"})
-            gateway.stop("operator", "demo")
     return {"answer": response["answer"], "parse_error": False,
             "proposal_count": len(response["proposals"]), "gateway_decisions": decisions,
             "mock_receipts": receipts, "effects": list(effects)}

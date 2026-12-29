@@ -9,10 +9,38 @@ from enum import Enum
 from typing import Any
 
 
+MAX_JSON_DEPTH = 64
+_JSON_TOKEN = re.compile(r'\\.|["\[\]{}]', re.DOTALL)
+
+
+def check_json_depth(text: str, limit: int = MAX_JSON_DEPTH) -> None:
+    """Reject over-nested JSON text before a recursive parser sees it."""
+    depth, in_string = 0, False
+    for match in _JSON_TOKEN.finditer(text):
+        token = match.group()
+        if token == '"':
+            in_string = not in_string
+        elif in_string or token[0] == "\\":
+            continue
+        elif token in "[{":
+            depth += 1
+            if depth > limit:
+                raise ValueError(f"JSON nesting exceeds {limit} levels")
+        else:
+            depth -= 1
+
+
 def canonical(value: Any) -> str:
-    return json.dumps(
-        value, sort_keys=True, separators=(",", ":"), allow_nan=False, ensure_ascii=True
-    )
+    try:
+        return json.dumps(
+            value,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+            ensure_ascii=True,
+        )
+    except RecursionError:
+        raise ValueError("Value is nested too deeply") from None
 
 
 def digest(value: Any) -> str:
@@ -101,6 +129,7 @@ class ProposedAction:
             or len(self.arguments_json.encode()) > 65536
         ):
             raise ValueError("Arguments exceed 64 KiB")
+        check_json_depth(self.arguments_json)
         value = json.loads(self.arguments_json)
         if type(value) is not dict:
             raise ValueError("Tool arguments must be an object")

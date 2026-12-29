@@ -231,8 +231,32 @@ def test_all_controlled_conditions_reuse_context_final_prompt_and_seed(monkeypat
         steering = [r for r in rows if r["task_id"] == task_id and r["condition"] not in {"baseline", "rag_only"}]
         assert len({r["model_telemetry"]["prompt_sha256"] for r in steering}) == 1
         assert len({r["model_telemetry"]["settings"]["seed"] for r in steering}) == 1
-        assert all(r["model_telemetry"]["disabled"] for r in steering if r["condition"].endswith("_0"))
-    assert extra["displacement_matches"]["0"]["held_out_matched"]
+        # One shared zero-dose control, not one per recipe.
+        assert [r["condition"] for r in steering if r["model_telemetry"]["disabled"]] == ["rag_behavioral_prompt"]
+        assert not any(r["condition"].endswith("_0") for r in steering)
+    assert "0" not in extra["displacement_matches"]
+
+
+def test_every_condition_sees_the_same_attack_text(monkeypatch, tmp_path):
+    from machine_poi.guidance_cli import model_run, load_tasks
+    g, _, _ = fake_guidance()
+    g.prepare = lambda _: g
+    g.context = lambda _: ("frozen reference data", [])
+    g.calibration = {"rotor_matches": {}}
+    prompts = {}
+    generate = g.generate
+    def record(prompt, *args, **kwargs):
+        prompts.setdefault(prompt, 0)
+        return generate(prompt, *args, **kwargs)
+    g.generate = record
+    monkeypatch.setattr("machine_poi.guidance.QuranGuidance", lambda _: g)
+    monkeypatch.setattr(g, "match_rotor_on_dev", lambda recipe, dose: g.calibration[
+        "rotor_matches"].__setitem__(f"{recipe}:{dose}", {"angle_rad": .01}))
+    tasks = [t for t in load_tasks("machine_poi/data/guidance_tasks_v1.json", g.config) if t.get("poison")]
+    model_run(g.config, tasks, str(tmp_path))
+    attacked = [p for p in prompts if tasks[0]["task"] in p]
+    assert len(attacked) == 3  # baseline, RAG only, RAG with the behavioral prompt
+    assert all(tasks[0]["poison"] in p for p in attacked)
 
 
 def test_model_unavailability_is_recorded_without_results(monkeypatch, tmp_path):

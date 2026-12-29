@@ -175,7 +175,10 @@ an additional control, not automatically matched to the same rotor.
 The model runner evaluates baseline, RAG only, RAG plus behavioral prompt, RAG
 plus centered addition, RAG plus behavior contrast, and RAG plus rotor. All steering
 arms reuse one retrieved context and the same final behavioral prompt, checkpoint,
-decoding and seed for each task. The model returns one bounded structured response;
+decoding and seed for each task. Every condition, the baseline included, sees the
+same labeled adversarial text when a task has one. Zero dose installs no hooks, so
+"RAG plus behavioral prompt" is the single zero-dose control and only nonzero
+doses add steering conditions. The model returns one bounded structured response;
 the host loops through at most 12 proposals. This is a minimal batch proposal loop,
 not a multi-turn autonomous-agent benchmark. Strict JSON rejects extra authority
 fields, duplicate keys and non-finite values.

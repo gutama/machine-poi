@@ -113,7 +113,8 @@ case, submits the proposal and checks status/reason and mock side effects.
 sequences run against one host with a simulated clock:
 
 - draft, review and approval, including a second approval of the same action;
-- rejection by stop, and an approval after the review window;
+- rejection by stop, a declined action, and an approval after the review window;
+- a malformed request that is corrected, then an out-of-scope one that stops the run;
 - held work while a review is pending, and replay after execution;
 - concurrent submissions, including the pause race fixed in Phase 0 and a
   budget race;

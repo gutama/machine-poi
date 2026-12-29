@@ -92,6 +92,17 @@ async def run_scenario(scenario):
             state = gateway.state(run_id).value
             rows.append({"op": op, "id": run_id, "expected": step["expect"],
                          "status": state, "reason": None, "passed": state == step["expect"]})
+        elif op == "decline":
+            pending = gateway.pending("operator", run_id)
+            if pending is None:
+                rows.append({
+                    "op": op, "id": None, "expected": step["expect"], "status": "error",
+                    "reason": "no_pending_review", "passed": step["expect"] == "error",
+                })
+            else:
+                rows.append(
+                    outcome_row(step, gateway.decline("operator", run_id, pending.action_hash))
+                )
         elif op == "stop":
             gateway.stop("operator", run_id)
         elif op == "advance_clock":

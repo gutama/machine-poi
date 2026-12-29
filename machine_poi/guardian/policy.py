@@ -1,5 +1,6 @@
 """Deterministic policy, evaluated on trusted adapter metadata."""
 
+import math
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Awaitable, Callable, Mapping, Optional
@@ -16,6 +17,10 @@ from .contracts import (
 from .schema import compile_schema
 
 
+class MalformedArguments(ValueError):
+    """The arguments do not fit the tool's declared fields, types or validators."""
+
+
 @dataclass(frozen=True)
 class ToolSpec:
     name: str
@@ -26,10 +31,18 @@ class ToolSpec:
     # Optional nested checks per argument: a JSON-Schema subset (see
     # guardian/schema.py) or a callable that raises, or returns False, to reject.
     validators: Optional[Mapping[str, Any]] = None
+    # Longest time one execution may take; None leaves only the grant's expiry.
+    timeout_seconds: Optional[float] = None
 
     def __post_init__(self):
         identifier(self.name)
         identifier(self.version)
+        if self.timeout_seconds is not None and (
+            type(self.timeout_seconds) not in (int, float)
+            or not math.isfinite(self.timeout_seconds)
+            or self.timeout_seconds <= 0
+        ):
+            raise ValueError("Tool timeout must be a finite positive number")
         allowed = {str, int, float, bool, list, dict}
         if any(kind not in allowed for kind in self.argument_types.values()):
             raise ValueError("Unsupported schema type")
@@ -47,17 +60,25 @@ class ToolSpec:
             raise ValueError("A validator must be a schema dict or a callable")
         object.__setattr__(self, "validators", MappingProxyType(checks))
 
-    def resolve(self, action: ProposedAction) -> ActionScope:
-        args = action.arguments
+    def check_arguments(self, args: dict) -> None:
+        """Raise MalformedArguments unless ``args`` fit this tool's declaration."""
         if set(args) != set(self.argument_types):
-            raise ValueError("Missing or unknown tool argument")
+            raise MalformedArguments("Missing or unknown tool argument")
         if any(
             type(args[key]) is not kind for key, kind in self.argument_types.items()
         ):
-            raise ValueError("Wrong tool argument type")
+            raise MalformedArguments("Wrong tool argument type")
         for name, check in self.validators.items():
-            if check(args[name]) is False:
-                raise ValueError("Tool argument failed validation")
+            try:
+                accepted = check(args[name]) is not False
+            except Exception as exc:
+                raise MalformedArguments("Tool argument failed validation") from exc
+            if not accepted:
+                raise MalformedArguments("Tool argument failed validation")
+
+    def resolve(self, action: ProposedAction) -> ActionScope:
+        args = action.arguments
+        self.check_arguments(args)
         scope = self.describe(args)
         if type(scope) is not ActionScope:
             raise ValueError("Adapter must resolve an ActionScope")
