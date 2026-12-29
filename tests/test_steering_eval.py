@@ -165,6 +165,46 @@ def test_transport_prompts_rotate_through_categories(harness):
     assert len(harness.round_robin(prompts, 20)) == 9
 
 
+def test_arc_cache_reuses_page_revision_offline(harness, monkeypatch, tmp_path):
+    import io
+
+    row = {"id": "q", "question": "Two plus two?", "choices": {"label": ["A", "B"], "text": ["4", "5"]},
+           "answerKey": "A"}
+    page = {"rows": [{"row": row}], "num_rows_total": 1}
+    response = io.StringIO(json.dumps(page))
+    response.headers = {"X-Revision": "rev1"}
+    download = Mock(side_effect=[response])
+    monkeypatch.setattr(harness.urllib.request, "urlopen", download)
+
+    items, info = harness.fetch_arc_easy(1, 42, tmp_path)
+    assert info["dataset_sha"] == "rev1"
+    assert harness.fetch_arc_easy(1, 42, tmp_path) == (items, info)
+
+    # An older cache has only rows. Never infer its revision from today's Hub metadata.
+    cache = tmp_path / "arc_easy_test.json"
+    cache.write_text(json.dumps([row]))
+    _, legacy = harness.fetch_arc_easy(1, 42, tmp_path)
+    assert legacy["dataset_sha"] is None and legacy["sample_sha256"] == info["sample_sha256"]
+    row["answerKey"] = "B"
+    cache.write_text(json.dumps([row]))
+    _, changed = harness.fetch_arc_easy(1, 42, tmp_path)
+    assert harness.checkpoint_key({}, [], "rev", legacy) != harness.checkpoint_key({}, [], "rev", changed)
+    download.assert_called_once()
+
+
+@pytest.mark.parametrize("rows, revision, error", [
+    ([{"row": {}}], "rev2", "revision"),
+    ([], "rev1", "Incomplete"),
+])
+def test_arc_rejects_inconsistent_pages(harness, monkeypatch, tmp_path, rows, revision, error):
+    page = {"rows": [{"row": {}}], "num_rows_total": 2}
+    pages = [(page, "rev1"), (dict(page, rows=rows), revision)]
+    monkeypatch.setattr(harness, "fetch_json", Mock(side_effect=pages))
+    with pytest.raises(ValueError, match=error):
+        harness.fetch_arc_easy(2, 42, tmp_path)
+    assert not (tmp_path / "arc_easy_test.json").exists()
+
+
 def test_downloads_retry_server_errors_only(harness, monkeypatch):
     import io
     import urllib.error
@@ -175,11 +215,13 @@ def test_downloads_retry_server_errors_only(harness, monkeypatch):
         calls.append(url)
         if len(calls) < 3:
             raise urllib.error.HTTPError(url, 502, "Bad Gateway", {}, None)
-        return io.StringIO('{"ok": true}')
+        response = io.StringIO('{"ok": true}')
+        response.headers = {"X-Revision": "rev"}
+        return response
 
     monkeypatch.setattr(harness.urllib.request, "urlopen", urlopen)
     monkeypatch.setattr(harness.time, "sleep", lambda seconds: None)
-    assert harness.fetch_json("https://example.test") == {"ok": True}
+    assert harness.fetch_json("https://example.test") == ({"ok": True}, "rev")
     assert len(calls) == 3
 
     def not_found(url, timeout):
@@ -217,6 +259,10 @@ def test_specs_are_validated(harness, tmp_path):
     spec = tmp_path / "spec.json"
     spec.write_text(json.dumps({"name": "bad name!", "conditions": [{"name": "baseline"}]}))
     with pytest.raises(ValueError, match="name"):
+        harness.load_spec(spec)
+    spec.write_text(json.dumps({"name": "test", "conditions": [{"name": "baseline"}],
+                                "metrics": {"capability": {"dataset": "unknown"}}}))
+    with pytest.raises(ValueError, match="unknown"):
         harness.load_spec(spec)
     committed = sorted((EXPERIMENTS / "specs").glob("*.json"))
     assert committed and all(harness.load_spec(path)["name"] for path in committed)
